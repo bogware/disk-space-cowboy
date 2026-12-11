@@ -75,7 +75,7 @@ func (a *Anthropic) Model() string { return a.model }
 // Chat implements Provider.
 func (a *Anthropic) Chat(ctx context.Context, req Request, onText func(string)) (*Response, error) {
 	params := anthropic.MessageNewParams{
-		Model:     anthropic.Model(a.model),
+		Model:     a.model,
 		MaxTokens: int64(req.MaxTokens),
 		Messages:  a.toParams(req.Messages),
 	}

@@ -2,16 +2,16 @@
 
 North star: **save you time by saving you space.**
 
-## v1 (in progress)
+## v1
 
 - [x] Design ([docs/DESIGN.md](docs/DESIGN.md))
-- [ ] Space analysis: volumes, scan, top, types, stale, scan cache
-- [ ] Cleanup: junk detectors, clean, dupes, trash, plans, undo, history
-- [ ] Disk health: smartctl + OS fallbacks, fill-up forecast
-- [ ] LLM providers: Anthropic, Bedrock, OpenAI, Ollama
-- [ ] Agent with HITL plan proposals and per-provider privacy
-- [ ] `chat` REPL with saved sessions, `ask`, `--explain`
-- [ ] CI and GoReleaser release pipeline
+- [x] Space analysis: volumes, scan, top, types, stale, scan cache
+- [x] Cleanup: junk detectors, clean, dupes, trash, plans, undo, history
+- [x] Disk health: smartctl + OS fallbacks, fill-up forecast
+- [x] LLM providers: Anthropic, Bedrock, OpenAI, Ollama
+- [x] Agent with HITL plan proposals and per-provider privacy
+- [x] `chat` REPL with saved sessions, `ask`, `--explain`
+- [x] CI and GoReleaser release pipeline
 
 ## Later
 

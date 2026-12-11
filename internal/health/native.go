@@ -128,9 +128,10 @@ func macDisks(ctx context.Context, run Runner) ([]Disk, error) {
 			case "Protocol":
 				d.Bus = v
 			case "Solid State":
-				if v == "Yes" {
+				switch v {
+				case "Yes":
 					d.Type = "ssd"
-				} else if v == "No" {
+				case "No":
 					d.Type = "hdd"
 				}
 			case "SMART Status":

@@ -97,16 +97,16 @@ func Ask(w io.Writer, in LineReader, p *plan.Plan) ([]int, error) {
 			return nil, err
 		}
 		ans = strings.ToLower(strings.TrimSpace(ans))
-		switch {
-		case ans == "a" || ans == "all" || ans == "y" || ans == "yes":
+		switch ans {
+		case "a", "all", "y", "yes":
 			ids := make([]int, len(p.Actions))
 			for i, a := range p.Actions {
 				ids[i] = a.ID
 			}
 			return ids, nil
-		case ans == "n" || ans == "no" || ans == "none" || ans == "q" || ans == "":
+		case "n", "no", "none", "q", "":
 			return nil, nil
-		case ans == "s" || ans == "select":
+		case "s", "select":
 			sel, err := in.ReadLine("Action numbers to approve: ")
 			if err != nil {
 				return nil, err

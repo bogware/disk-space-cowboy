@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -28,10 +30,18 @@ func contextBackground() context.Context { return appCtx }
 func Execute() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	appCtx = ctx
+	return run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+}
 
-	app := &App{Out: os.Stdout, Err: os.Stderr, In: os.Stdin, Version: Version}
+// run executes one command line with the given streams.
+func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) int {
+	appCtx = ctx
+	app := &App{Out: out, Err: errw, In: in, Version: Version}
 	root := newRoot(app)
+	root.SetArgs(args)
+	root.SetIn(in)
+	root.SetOut(out)
+	root.SetErr(errw)
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return ExitOK
@@ -39,15 +49,19 @@ func Execute() int {
 	var ee *ExitError
 	if errors.As(err, &ee) {
 		if ee.Err != nil {
-			fmt.Fprintf(os.Stderr, "%s %v\n", ui.Paint(ui.S.Bad, "error:"), ee.Err)
+			fmt.Fprintf(errw, "%s %v\n", ui.Paint(ui.S.Bad, "error:"), ee.Err)
 		}
 		return ee.Code
 	}
 	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, "Interrupted.")
+		fmt.Fprintln(errw, "Interrupted.")
 		return 130
 	}
-	fmt.Fprintf(os.Stderr, "%s %v\n", ui.Paint(ui.S.Bad, "error:"), err)
+	fmt.Fprintf(errw, "%s %v\n", ui.Paint(ui.S.Bad, "error:"), err)
+	if strings.HasPrefix(err.Error(), "unknown command") || strings.HasPrefix(err.Error(), "unknown flag") ||
+		strings.Contains(err.Error(), "arg(s)") || strings.HasPrefix(err.Error(), "invalid argument") {
+		return ExitUsage
+	}
 	return ExitFailure
 }
 
@@ -91,7 +105,7 @@ sawbones of storage.`,
 			if app.Persona, err = ui.ParsePersona(p); err != nil {
 				return &ExitError{Code: ExitUsage, Err: err}
 			}
-			ui.SetColor(!noColor && !jsonOut && ui.ColorAllowed(os.Stdout))
+			ui.SetColor(!noColor && !jsonOut && ui.ColorAllowed(app.Out))
 			app.StateDir = config.StateDir()
 			app.CacheDir = config.CacheDir()
 			return nil

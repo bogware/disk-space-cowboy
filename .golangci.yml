@@ -5,6 +5,10 @@ linters:
     - misspell
     - unconvert
     - bodyclose
+  exclusions:
+    presets:
+      - std-error-handling
+      - common-false-positives
   settings:
     errcheck:
       exclude-functions:

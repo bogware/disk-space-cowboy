@@ -47,14 +47,6 @@ func (c *Context) localAppData() string {
 	return filepath.Join(c.Home, "AppData", "Local")
 }
 
-// appData returns %APPDATA% on Windows.
-func (c *Context) appData() string {
-	if v := c.Getenv("APPDATA"); v != "" {
-		return v
-	}
-	return filepath.Join(c.Home, "AppData", "Roaming")
-}
-
 // xdgCache returns $XDG_CACHE_HOME or ~/.cache.
 func (c *Context) xdgCache() string {
 	if v := c.Getenv("XDG_CACHE_HOME"); v != "" {
