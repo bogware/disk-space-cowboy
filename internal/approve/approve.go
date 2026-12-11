@@ -52,19 +52,20 @@ func Render(w io.Writer, p *plan.Plan) {
 		Headers:    []string{"#", "ACTION", "SIZE", "ITEM", "WHY"},
 		RightAlign: map[int]bool{0: true, 2: true},
 	}
-	irreversible := 0
+	irreversible, trashed := 0, 0
 	for _, a := range p.Actions {
 		kind := string(a.Kind)
 		switch a.Kind {
 		case plan.KindTrash:
 			kind = ui.Paint(ui.S.Good, "trash")
+			trashed++
 		default:
 			kind = ui.Paint(ui.S.Bad, kind+"!")
 			irreversible++
 		}
 		t.Rows = append(t.Rows, []string{
 			strconv.Itoa(a.ID), kind, ui.Bytes(a.Size),
-			ui.Paint(ui.S.Path, ui.Truncate(a.Describe(), 70)), ui.Truncate(a.Reason, 48),
+			ui.Paint(ui.S.Path, ui.Truncate(a.Describe(), 70)), ui.Clip(a.Reason, 56),
 		})
 	}
 	t.Render(w)
@@ -72,7 +73,10 @@ func Render(w io.Writer, p *plan.Plan) {
 	if irreversible > 0 {
 		fmt.Fprintf(w, " %s", ui.Paint(ui.S.Bad, fmt.Sprintf("%d action(s) marked ! cannot be undone.", irreversible)))
 	}
-	fmt.Fprintf(w, " Trashed items can be restored with `dscowboy undo` or from the %s.\n", trash.Name())
+	if trashed > 0 {
+		fmt.Fprintf(w, " Trashed items can be restored with `dscowboy undo` or from the %s.", trash.Name())
+	}
+	fmt.Fprintln(w)
 	for _, n := range p.Notes {
 		fmt.Fprintf(w, "%s %s\n", ui.Paint(ui.S.Warn, "note:"), n)
 	}

@@ -160,3 +160,13 @@ func Truncate(s string, n int) string {
 	keepStart := n - 1 - keepEnd
 	return string(r[:keepStart]) + "…" + string(r[len(r)-keepEnd:])
 }
+
+// Clip shortens s to n runes, cutting the end (for prose; Truncate keeps
+// both ends, which suits paths).
+func Clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n || n < 2 {
+		return s
+	}
+	return strings.TrimRight(string(r[:n-1]), " ,;:") + "…"
+}
