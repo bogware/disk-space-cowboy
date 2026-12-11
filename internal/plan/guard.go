@@ -95,6 +95,36 @@ func (g *Guard) Check(path string) error {
 	return nil
 }
 
+// CheckContents returns an error if the contents of dir must not be cleared.
+// Temporary directories may be cleared even though they cannot be removed.
+func (g *Guard) CheckContents(dir string) error {
+	p := filepath.Clean(dir)
+	err := g.Check(p)
+	if err == nil {
+		return nil
+	}
+	for _, t := range tempDirs() {
+		if samePath(p, t) {
+			// Still refuse if a protected tree lives inside.
+			for _, tr := range g.trees {
+				if isWithin(tr, p) || samePath(tr, p) || isWithin(p, tr) {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	return err
+}
+
+func tempDirs() []string {
+	out := []string{filepath.Clean(os.TempDir())}
+	if runtime.GOOS != "windows" {
+		out = append(out, "/tmp", "/var/tmp")
+	}
+	return out
+}
+
 func isRoot(p string) bool {
 	return filepath.Dir(p) == p
 }

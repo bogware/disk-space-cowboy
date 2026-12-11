@@ -22,6 +22,7 @@ const (
 	KindDelete     Kind = "delete"      // permanent removal (irreversible)
 	KindCommand    Kind = "command"     // run a built-in cleanup command
 	KindEmptyTrash Kind = "empty-trash" // permanently empty the OS trash
+	KindClear      Kind = "clear"       // delete a directory's contents, keep the directory
 )
 
 // Reversible reports whether the kind can be undone by dscowboy.
@@ -45,6 +46,8 @@ type Action struct {
 	Reason      string       `json:"reason,omitempty"`
 	Category    string       `json:"category,omitempty"`
 	Fingerprint *Fingerprint `json:"fingerprint,omitempty"`
+	// OlderThan limits a clear action to entries not modified within this window.
+	OlderThan time.Duration `json:"older_than_ns,omitempty"`
 }
 
 // Describe returns a one-line description of what the action does.
@@ -54,6 +57,11 @@ func (a Action) Describe() string {
 		return fmt.Sprintf("run %q", joinArgs(a.Command))
 	case KindEmptyTrash:
 		return "empty the trash"
+	case KindClear:
+		if a.OlderThan > 0 {
+			return fmt.Sprintf("%s%c* (older than %s)", a.Path, filepath.Separator, roundDur(a.OlderThan))
+		}
+		return fmt.Sprintf("%s%c*", a.Path, filepath.Separator)
 	default:
 		return a.Path
 	}
@@ -152,6 +160,72 @@ func (p *Plan) AddPath(g *Guard, kind Kind, path, reason, category string, size 
 		Fingerprint: fp,
 	})
 	return &p.Actions[len(p.Actions)-1], nil
+}
+
+// AddClear appends an action deleting the contents of dir (entries older than
+// olderThan when > 0) while keeping dir itself.
+func (p *Plan) AddClear(g *Guard, dir, reason, category string, olderThan time.Duration, size int64) (*Action, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	abs = filepath.Clean(abs)
+	if err := g.CheckContents(abs); err != nil {
+		return nil, err
+	}
+	for _, a := range p.Actions {
+		if a.Path != "" && (a.Path == abs || isWithin(abs, a.Path) || isWithin(a.Path, abs)) {
+			return nil, fmt.Errorf("%s overlaps another item in this plan (%s)", abs, a.Path)
+		}
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", abs)
+	}
+	if size < 0 {
+		size = ClearableSize(abs, olderThan)
+	}
+	p.Actions = append(p.Actions, Action{
+		ID: len(p.Actions) + 1, Kind: KindClear, Path: abs, Size: size, Reason: reason,
+		Category: category, OlderThan: olderThan,
+		Fingerprint: &Fingerprint{IsDir: true, ModTime: info.ModTime()},
+	})
+	return &p.Actions[len(p.Actions)-1], nil
+}
+
+// ClearableSize sums what a clear action on dir would remove.
+func ClearableSize(dir string, olderThan time.Duration) int64 {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	cut := time.Now().Add(-olderThan)
+	var total int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if olderThan > 0 && info.ModTime().After(cut) {
+			continue
+		}
+		if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			total += DirSize(filepath.Join(dir, e.Name()))
+		} else if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func roundDur(d time.Duration) string {
+	if d >= 48*time.Hour {
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+	return d.Round(time.Hour).String()
 }
 
 // AddCommand appends a built-in command action. argv must come from compiled-in

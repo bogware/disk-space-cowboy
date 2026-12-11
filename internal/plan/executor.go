@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/trash"
@@ -132,6 +133,30 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 		}
 		r.OK = true
 		r.Freed = a.Size
+	case KindClear:
+		if err := e.validatePath(a); err != nil {
+			r.Skipped = true
+			r.Error = err.Error()
+			return r
+		}
+		if e.Guard != nil {
+			if err := e.Guard.CheckContents(a.Path); err != nil {
+				r.Skipped = true
+				r.Error = err.Error()
+				return r
+			}
+		}
+		freed, busy, err := clearDir(ctx, a.Path, a.OlderThan, e.Remove)
+		r.Freed = freed
+		switch {
+		case err != nil:
+			r.Error = err.Error()
+		case busy > 0:
+			r.OK = true
+			r.Error = fmt.Sprintf("%d item(s) in use or locked were left alone", busy)
+		default:
+			r.OK = true
+		}
 	case KindCommand:
 		if len(a.Command) == 0 {
 			r.Error = "empty command"
@@ -159,6 +184,43 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 		r.Error = fmt.Sprintf("unknown action kind %q", a.Kind)
 	}
 	return r
+}
+
+// clearDir removes entries of dir (older than olderThan when > 0). Entries that
+// cannot be removed (in use, permission) are counted, not fatal.
+func clearDir(ctx context.Context, dir string, olderThan time.Duration, remove func(string) error) (freed int64, busy int, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	cut := time.Now().Add(-olderThan)
+	for _, en := range entries {
+		if ctx.Err() != nil {
+			break
+		}
+		p := filepath.Join(dir, en.Name())
+		info, ierr := os.Lstat(p)
+		if ierr != nil {
+			continue
+		}
+		if olderThan > 0 && info.ModTime().After(cut) {
+			continue
+		}
+		size := info.Size()
+		if info.IsDir() {
+			size = DirSize(p)
+		}
+		if rerr := remove(p); rerr != nil {
+			busy++
+			// RemoveAll may have deleted part of a directory.
+			if info.IsDir() {
+				freed += size - DirSize(p)
+			}
+			continue
+		}
+		freed += size
+	}
+	return freed, busy, nil
 }
 
 // ErrChanged is reported when an item changed between planning and execution.

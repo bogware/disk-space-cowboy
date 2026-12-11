@@ -1,0 +1,421 @@
+package junk
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/trash"
+)
+
+const day = 24 * time.Hour
+
+var registry = []Detector{
+	{
+		ID: "temp", Name: "Temporary files", Category: "temp",
+		Description: "Files in your temp directory untouched for over a day.",
+		Find: func(c *Context) ([]Finding, error) {
+			return dirFinding(os.TempDir(), "Temporary files", Safe, "files in use are skipped", day), nil
+		},
+	},
+	{
+		ID: "trash", Name: "Trash / Recycle Bin", Category: "trash",
+		Description: "Items already in the OS trash still take up space until it is emptied.",
+		Find: func(c *Context) ([]Finding, error) {
+			size, items, err := trash.Usage()
+			if err != nil || size <= 0 {
+				return nil, nil
+			}
+			return []Finding{{Name: trash.Name(), Kind: plan.KindEmptyTrash, Size: size, Safety: Review,
+				Note: strconv.FormatInt(items, 10) + " item(s); emptying is permanent"}}, nil
+		},
+	},
+	{
+		ID: "browser-cache", Name: "Browser caches", Category: "browser",
+		Description: "Chrome, Edge, Brave, Chromium, Vivaldi, Opera and Firefox HTTP/code/GPU caches.",
+		Find:        findBrowserCaches,
+	},
+	{
+		ID: "npm-cache", Name: "npm cache", Category: "package-cache",
+		Description: "npm's content-addressed download cache.",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := byOS(filepath.Join(c.localAppData(), "npm-cache", "_cacache"),
+				filepath.Join(c.Home, ".npm", "_cacache"), filepath.Join(c.Home, ".npm", "_cacache"))
+			return dirFinding(dir, "npm cache", Safe, "re-downloaded on demand", 0), nil
+		},
+	},
+	{
+		ID: "yarn-cache", Name: "Yarn cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			var out []Finding
+			out = append(out, dirFinding(byOS(filepath.Join(c.localAppData(), "Yarn", "Cache"),
+				filepath.Join(c.macCaches(), "Yarn"), filepath.Join(c.xdgCache(), "yarn")),
+				"Yarn cache", Safe, "re-downloaded on demand", 0)...)
+			out = append(out, dirFinding(filepath.Join(c.Home, ".yarn", "berry", "cache"),
+				"Yarn Berry cache", Safe, "re-downloaded on demand", 0)...)
+			return out, nil
+		},
+	},
+	{
+		ID: "pnpm-store", Name: "pnpm store", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := byOS(filepath.Join(c.localAppData(), "pnpm", "store"),
+				filepath.Join(c.Home, "Library", "pnpm", "store"), filepath.Join(c.xdgData(), "pnpm", "store"))
+			if !isDir(dir) {
+				return nil, nil
+			}
+			f := Finding{Name: "pnpm store", Path: dir, Size: plan.DirSize(dir), Safety: Safe,
+				Note: "prune removes only packages no project references; savings may be lower"}
+			if c.has("pnpm") {
+				f.Kind, f.Command = plan.KindCommand, []string{"pnpm", "store", "prune"}
+			} else {
+				f.Advice = "pnpm store prune"
+			}
+			return []Finding{f}, nil
+		},
+	},
+	{
+		ID: "pip-cache", Name: "pip cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := byOS(filepath.Join(c.localAppData(), "pip", "Cache"),
+				filepath.Join(c.macCaches(), "pip"), filepath.Join(c.xdgCache(), "pip"))
+			return dirFinding(dir, "pip cache", Safe, "wheels re-downloaded on demand", 0), nil
+		},
+	},
+	{
+		ID: "uv-cache", Name: "uv cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := byOS(filepath.Join(c.localAppData(), "uv", "cache"),
+				filepath.Join(c.xdgCache(), "uv"), filepath.Join(c.xdgCache(), "uv"))
+			return dirFinding(dir, "uv cache", Safe, "re-downloaded on demand", 0), nil
+		},
+	},
+	{
+		ID: "go-build-cache", Name: "Go build cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			if !c.has("go") {
+				return nil, nil
+			}
+			dir, err := c.Output(c.Ctx, "go", "env", "GOCACHE")
+			if err != nil || dir == "" || dir == "off" || !isDir(dir) {
+				return nil, nil
+			}
+			return []Finding{{Name: "Go build cache", Path: dir, Kind: plan.KindCommand,
+				Command: []string{"go", "clean", "-cache"}, Size: plan.DirSize(dir), Safety: Safe,
+				Note: "rebuilt automatically; next builds are slower"}}, nil
+		},
+	},
+	{
+		ID: "go-mod-cache", Name: "Go module cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			if !c.has("go") {
+				return nil, nil
+			}
+			dir, err := c.Output(c.Ctx, "go", "env", "GOMODCACHE")
+			if err != nil || dir == "" || !isDir(dir) {
+				return nil, nil
+			}
+			return []Finding{{Name: "Go module cache", Path: dir, Kind: plan.KindCommand,
+				Command: []string{"go", "clean", "-modcache"}, Size: plan.DirSize(dir), Safety: Review,
+				Note: "modules are re-downloaded; offline builds will fail until then"}}, nil
+		},
+	},
+	{
+		ID: "cargo-cache", Name: "Cargo registry cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			base := filepath.Join(c.Home, ".cargo")
+			if v := c.Getenv("CARGO_HOME"); v != "" {
+				base = v
+			}
+			var out []Finding
+			out = append(out, dirFinding(filepath.Join(base, "registry", "cache"), "Cargo crate archives", Safe, "re-downloaded on demand", 0)...)
+			out = append(out, dirFinding(filepath.Join(base, "registry", "src"), "Cargo extracted sources", Safe, "re-extracted on demand", 0)...)
+			out = append(out, dirFinding(filepath.Join(base, "git", "checkouts"), "Cargo git checkouts", Safe, "re-fetched on demand", 0)...)
+			return out, nil
+		},
+	},
+	{
+		ID: "gradle-cache", Name: "Gradle caches", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			base := filepath.Join(c.Home, ".gradle")
+			if v := c.Getenv("GRADLE_USER_HOME"); v != "" {
+				base = v
+			}
+			var out []Finding
+			out = append(out, dirFinding(filepath.Join(base, "caches"), "Gradle caches", Review, "stop Gradle daemons first; re-downloaded on next build", 0)...)
+			out = append(out, dirFinding(filepath.Join(base, "wrapper", "dists"), "Gradle wrapper distributions", Review, "re-downloaded on next build", 0)...)
+			return out, nil
+		},
+	},
+	{
+		ID: "maven-repo", Name: "Maven local repository", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			return dirFinding(filepath.Join(c.Home, ".m2", "repository"), "Maven local repository", Review,
+				"artifacts re-downloaded; locally installed SNAPSHOTs are lost", 0), nil
+		},
+	},
+	{
+		ID: "nuget-cache", Name: "NuGet packages cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := filepath.Join(c.Home, ".nuget", "packages")
+			if v := c.Getenv("NUGET_PACKAGES"); v != "" {
+				dir = v
+			}
+			return dirFinding(dir, "NuGet global packages", Review, "restored on next build", 0), nil
+		},
+	},
+	{
+		ID: "composer-cache", Name: "Composer cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := byOS(filepath.Join(c.localAppData(), "Composer"),
+				filepath.Join(c.macCaches(), "composer"), filepath.Join(c.xdgCache(), "composer"))
+			return dirFinding(dir, "Composer cache", Safe, "re-downloaded on demand", 0), nil
+		},
+	},
+	{
+		ID: "bun-cache", Name: "Bun install cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			return dirFinding(filepath.Join(c.Home, ".bun", "install", "cache"), "Bun install cache", Safe, "re-downloaded on demand", 0), nil
+		},
+	},
+	{
+		ID: "homebrew-cache", Name: "Homebrew downloads", Category: "package-cache", OS: []string{"darwin", "linux"},
+		Find: func(c *Context) ([]Finding, error) {
+			if !c.has("brew") {
+				return nil, nil
+			}
+			dir, err := c.Output(c.Ctx, "brew", "--cache")
+			if err != nil || !isDir(dir) {
+				return nil, nil
+			}
+			return []Finding{{Name: "Homebrew download cache", Path: dir, Kind: plan.KindCommand,
+				Command: []string{"brew", "cleanup", "--prune=all"}, Size: plan.DirSize(dir), Safety: Safe,
+				Note: "also removes outdated formula versions"}}, nil
+		},
+	},
+	{
+		ID: "conda-pkgs", Name: "Conda package cache", Category: "package-cache",
+		Find: func(c *Context) ([]Finding, error) {
+			var out []Finding
+			for _, d := range []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge"} {
+				dir := filepath.Join(c.Home, d, "pkgs")
+				if !isDir(dir) {
+					continue
+				}
+				f := Finding{Name: "Conda package cache (" + d + ")", Path: dir, Size: plan.DirSize(dir), Safety: Review,
+					Note: "tarballs and unused packages; environments keep working"}
+				if c.has("conda") {
+					f.Kind, f.Command = plan.KindCommand, []string{"conda", "clean", "--all", "--yes"}
+				} else {
+					f.Advice = "conda clean --all"
+				}
+				out = append(out, f)
+			}
+			return out, nil
+		},
+	},
+	{
+		ID: "ml-caches", Name: "ML model caches", Category: "package-cache",
+		Description: "Hugging Face hub, Playwright and Puppeteer browser downloads.",
+		Find: func(c *Context) ([]Finding, error) {
+			var out []Finding
+			hf := filepath.Join(c.xdgCache(), "huggingface")
+			if v := c.Getenv("HF_HOME"); v != "" {
+				hf = v
+			}
+			out = append(out, dirFinding(hf, "Hugging Face cache", Review, "downloaded models and datasets; re-downloaded when needed", 0)...)
+			pw := byOS(filepath.Join(c.localAppData(), "ms-playwright"), filepath.Join(c.macCaches(), "ms-playwright"), filepath.Join(c.xdgCache(), "ms-playwright"))
+			out = append(out, dirFinding(pw, "Playwright browsers", Review, "reinstall with `npx playwright install`", 0)...)
+			out = append(out, dirFinding(filepath.Join(c.Home, ".cache", "puppeteer"), "Puppeteer browsers", Review, "re-downloaded on next install", 0)...)
+			return out, nil
+		},
+	},
+	{
+		ID: "docker", Name: "Docker leftovers", Category: "containers",
+		Description: "Stopped containers, dangling images, unused networks and build cache.",
+		Find:        findDocker,
+	},
+	{
+		ID: "dev-artifacts", Name: "Dev build artifacts", Category: "dev", NeedsRoots: true,
+		Description: "node_modules, Rust target/, Python caches, .NET bin/obj, virtualenvs and more under the given roots.",
+		Find:        findDevArtifacts,
+	},
+	{
+		ID: "old-downloads", Name: "Old installers & archives in Downloads", Category: "downloads",
+		Description: "Installers, disk images and archives in Downloads older than 30 days.",
+		Find:        findOldDownloads,
+	},
+	{
+		ID: "xcode", Name: "Xcode caches", Category: "dev", OS: []string{"darwin"},
+		Find: func(c *Context) ([]Finding, error) {
+			dev := filepath.Join(c.Home, "Library", "Developer")
+			var out []Finding
+			out = append(out, dirFinding(filepath.Join(dev, "Xcode", "DerivedData"), "Xcode DerivedData", Safe, "rebuilt on next build", 0)...)
+			out = append(out, dirFinding(filepath.Join(dev, "Xcode", "iOS DeviceSupport"), "iOS DeviceSupport", Review, "re-created when a device connects", 0)...)
+			out = append(out, dirFinding(filepath.Join(dev, "Xcode", "Archives"), "Xcode Archives", Review, "old app archives; keep the ones you may need to symbolicate", 0)...)
+			out = append(out, dirFinding(filepath.Join(dev, "CoreSimulator", "Caches"), "Simulator caches", Safe, "", 0)...)
+			if c.has("xcrun") && isDir(filepath.Join(dev, "CoreSimulator", "Devices")) {
+				out = append(out, Finding{Name: "Unavailable simulators", Kind: plan.KindCommand,
+					Command: []string{"xcrun", "simctl", "delete", "unavailable"}, Size: 1, Safety: Safe,
+					Note: "size unknown until run"})
+			}
+			return out, nil
+		},
+	},
+	{
+		ID: "os-caches", Name: "OS caches & logs", Category: "system",
+		Description: "Crash dumps, shader caches, thumbnails, logs; system-wide items are advised, not touched.",
+		Find:        findOSCaches,
+	},
+}
+
+var chromiumBrowsers = []struct {
+	name               string
+	win, darwin, linux string
+}{
+	{"Chrome", `Google\Chrome\User Data`, "Google/Chrome", "google-chrome"},
+	{"Edge", `Microsoft\Edge\User Data`, "Microsoft Edge", "microsoft-edge"},
+	{"Brave", `BraveSoftware\Brave-Browser\User Data`, "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser"},
+	{"Chromium", `Chromium\User Data`, "Chromium", "chromium"},
+	{"Vivaldi", `Vivaldi\User Data`, "Vivaldi", "vivaldi"},
+	{"Opera", `Opera Software\Opera Stable`, "com.operasoftware.Opera", "opera"},
+}
+
+var chromiumCacheDirs = []string{"Cache", "Code Cache", "GPUCache", filepath.Join("Service Worker", "CacheStorage")}
+
+func findBrowserCaches(c *Context) ([]Finding, error) {
+	var out []Finding
+	const note = "close the browser first; logins and history are not affected"
+	for _, b := range chromiumBrowsers {
+		var base string
+		switch runtime.GOOS {
+		case "windows":
+			base = filepath.Join(c.localAppData(), b.win)
+		case "darwin":
+			// Chromium keeps its disk cache under ~/Library/Caches on macOS.
+			base = filepath.Join(c.macCaches(), b.darwin)
+		default:
+			base = filepath.Join(c.xdgCache(), b.linux)
+		}
+		profiles := []string{base}
+		if entries, err := os.ReadDir(base); err == nil {
+			for _, e := range entries {
+				if e.IsDir() && (e.Name() == "Default" || strings.HasPrefix(e.Name(), "Profile ")) {
+					profiles = append(profiles, filepath.Join(base, e.Name()))
+				}
+			}
+		}
+		for _, p := range profiles {
+			for _, d := range chromiumCacheDirs {
+				label := b.name + " " + strings.ToLower(filepath.Base(d))
+				if p != base {
+					label += " (" + filepath.Base(p) + ")"
+				}
+				out = append(out, dirFinding(filepath.Join(p, d), label, Safe, note, 0)...)
+			}
+		}
+	}
+	// Firefox: cache2 lives in the local (not roaming) profile directory.
+	var ffBase string
+	switch runtime.GOOS {
+	case "windows":
+		ffBase = filepath.Join(c.localAppData(), "Mozilla", "Firefox", "Profiles")
+	case "darwin":
+		ffBase = filepath.Join(c.macCaches(), "Firefox", "Profiles")
+	default:
+		ffBase = filepath.Join(c.xdgCache(), "mozilla", "firefox")
+	}
+	if entries, err := os.ReadDir(ffBase); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				out = append(out, dirFinding(filepath.Join(ffBase, e.Name(), "cache2"), "Firefox cache ("+e.Name()+")", Safe, note, 0)...)
+			}
+		}
+	}
+	return out, nil
+}
+
+var dockerSize = regexp.MustCompile(`^([\d.]+)\s*([kKMGTP]?B)`)
+
+func parseDockerSize(s string) int64 {
+	m := dockerSize.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0
+	}
+	v, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0
+	}
+	mult := map[string]float64{"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12, "PB": 1e15}[m[2]]
+	return int64(v * mult)
+}
+
+func findDocker(c *Context) ([]Finding, error) {
+	if !c.has("docker") {
+		return nil, nil
+	}
+	out, err := c.Output(c.Ctx, "docker", "system", "df", "--format", "{{json .}}")
+	if err != nil || out == "" {
+		return nil, nil // daemon not running: nothing to report
+	}
+	var total int64
+	var parts []string
+	for _, line := range strings.Split(out, "\n") {
+		var row struct {
+			Type        string `json:"Type"`
+			Reclaimable string `json:"Reclaimable"`
+		}
+		if json.Unmarshal([]byte(line), &row) != nil {
+			continue
+		}
+		if strings.EqualFold(row.Type, "Local Volumes") {
+			continue // system prune does not remove volumes
+		}
+		if n := parseDockerSize(row.Reclaimable); n > 0 {
+			total += n
+			parts = append(parts, row.Type)
+		}
+	}
+	if total == 0 {
+		return nil, nil
+	}
+	return []Finding{{Name: "Docker reclaimable data", Kind: plan.KindCommand,
+		Command: []string{"docker", "system", "prune", "--force"}, Size: total, Safety: Review,
+		Note: "removes stopped containers, dangling images, unused networks, build cache (" + strings.Join(parts, ", ") + "); volumes are kept"}}, nil
+}
+
+var downloadExts = map[string]bool{
+	".exe": true, ".msi": true, ".msix": true, ".dmg": true, ".pkg": true, ".iso": true, ".img": true,
+	".zip": true, ".7z": true, ".rar": true, ".tar": true, ".gz": true, ".tgz": true, ".xz": true,
+	".deb": true, ".rpm": true, ".appimage": true,
+}
+
+func findOldDownloads(c *Context) ([]Finding, error) {
+	dir := filepath.Join(c.Home, "Downloads")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil
+	}
+	cut := time.Now().Add(-30 * day)
+	var out []Finding
+	for _, e := range entries {
+		if e.IsDir() || !downloadExts[strings.ToLower(filepath.Ext(e.Name()))] {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().After(cut) || info.Size() < 1<<20 {
+			continue
+		}
+		age := int(time.Since(info.ModTime()).Hours() / 24)
+		out = append(out, Finding{Name: "Old download: " + e.Name(), Path: filepath.Join(dir, e.Name()),
+			Kind: plan.KindTrash, Size: info.Size(), Safety: Review,
+			Note: strconv.Itoa(age) + " days old; installers and archives are usually re-downloadable"})
+	}
+	return out, nil
+}
