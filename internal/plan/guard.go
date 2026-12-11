@@ -15,6 +15,8 @@ type Guard struct {
 	exact []string
 	// trees that are protected in their entirety.
 	trees []string
+	// labels names some trees (e.g. "Claude Code sessions") for messages.
+	labels map[string]string
 }
 
 // NewGuard builds a guard from OS defaults plus extra user-configured paths.
@@ -64,6 +66,84 @@ func NewGuard(extraTrees ...string) *Guard {
 // ProtectTree adds a directory tree to the guard (e.g. dscowboy's own state dir).
 func (g *Guard) ProtectTree(dir string) { g.trees = append(g.trees, dir) }
 
+// ProtectNamed adds a file or directory tree with a human-readable label that
+// is shown when a cleanup keeps it.
+func (g *Guard) ProtectNamed(path, label string) {
+	p := filepath.Clean(path)
+	g.trees = append(g.trees, p)
+	if g.labels == nil {
+		g.labels = map[string]string{}
+	}
+	g.labels[p] = label
+}
+
+// Covered reports whether path is itself protected (equal to or inside a
+// protected tree). A clear skips covered entries.
+func (g *Guard) Covered(path string) bool {
+	if g == nil {
+		return false
+	}
+	p := filepath.Clean(path)
+	for _, t := range g.trees {
+		if t != "" && (samePath(p, t) || isWithin(p, t)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Shelters reports whether a protected tree lies strictly inside dir. A clear
+// descends into such a directory instead of removing it whole.
+func (g *Guard) Shelters(dir string) bool {
+	if g == nil {
+		return false
+	}
+	p := filepath.Clean(dir)
+	for _, t := range g.trees {
+		if t != "" && isWithin(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// KeptWithin returns the labels of named protected items that exist inside
+// dir, for notes such as "keeps Claude Code scratchpad".
+func (g *Guard) KeptWithin(dir string) []string {
+	if g == nil {
+		return nil
+	}
+	p := filepath.Clean(dir)
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range g.trees {
+		label := g.labels[t]
+		if label == "" || seen[label] || !isWithin(t, p) {
+			continue
+		}
+		if _, err := os.Lstat(t); err != nil {
+			continue
+		}
+		seen[label] = true
+		out = append(out, label)
+	}
+	return out
+}
+
+// Label returns the label of the named protected item covering path, if any.
+func (g *Guard) Label(path string) string {
+	if g == nil {
+		return ""
+	}
+	p := filepath.Clean(path)
+	for t, label := range g.labels {
+		if samePath(p, t) || isWithin(p, t) || isWithin(t, p) {
+			return label
+		}
+	}
+	return ""
+}
+
 // Check returns an error if path must not be modified.
 func (g *Guard) Check(path string) error {
 	p := filepath.Clean(path)
@@ -97,24 +177,35 @@ func (g *Guard) Check(path string) error {
 
 // CheckContents returns an error if the contents of dir must not be cleared.
 // Temporary directories may be cleared even though they cannot be removed.
+// Protected trees inside dir do not block a clear: the clear skips them (see
+// Covered and Shelters).
 func (g *Guard) CheckContents(dir string) error {
 	p := filepath.Clean(dir)
-	err := g.Check(p)
-	if err == nil {
-		return nil
+	if isRoot(p) {
+		return fmt.Errorf("refusing to touch a filesystem root: %s", p)
+	}
+	for _, t := range g.trees {
+		if t != "" && (samePath(p, t) || isWithin(p, t)) {
+			return fmt.Errorf("refusing to touch protected location %s", t)
+		}
 	}
 	for _, t := range tempDirs() {
 		if samePath(p, t) {
-			// Still refuse if a protected tree lives inside.
-			for _, tr := range g.trees {
-				if isWithin(tr, p) || samePath(tr, p) || isWithin(p, tr) {
-					return err
-				}
-			}
 			return nil
 		}
 	}
-	return err
+	for _, e := range g.exact {
+		if e == "" {
+			continue
+		}
+		if samePath(p, e) {
+			return fmt.Errorf("refusing to clear %s as a whole; choose items inside it", p)
+		}
+		if isWithin(e, p) {
+			return fmt.Errorf("refusing: %s contains protected location %s", p, e)
+		}
+	}
+	return nil
 }
 
 func tempDirs() []string {

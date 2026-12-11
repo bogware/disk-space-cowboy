@@ -101,3 +101,43 @@ func TestLoadRejectsInvalidFile(t *testing.T) {
 		t.Error("invalid persona accepted")
 	}
 }
+
+func TestProtectSets(t *testing.T) {
+	cfg := Default()
+	for _, id := range ProtectSetIDs() {
+		if !cfg.Protected(id) {
+			t.Errorf("%s not protected by default", id)
+		}
+		if len(LookupProtectSet(id).Paths()) == 0 {
+			t.Errorf("%s resolves no paths", id)
+		}
+	}
+	if err := cfg.Set("protect.claude-scratchpad", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Protected("claude-scratchpad") || !cfg.Protected("claude-sessions") {
+		t.Errorf("protect = %v", cfg.Protect)
+	}
+	if err := cfg.Set("protect.nope", "true"); err == nil {
+		t.Error("unknown set accepted")
+	}
+	if err := cfg.Set("protect.claude-sessions", "maybe"); err == nil {
+		t.Error("non-boolean accepted")
+	}
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(path, []byte("protect:\n  claude-sesions: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("misspelled set in config file accepted")
+	}
+}
+
+func TestClaudeConfigDirEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	paths := LookupProtectSet("claude-sessions").Paths()
+	if len(paths) == 0 || filepath.Dir(paths[0]) != filepath.Clean(dir) {
+		t.Errorf("paths = %v", paths)
+	}
+}

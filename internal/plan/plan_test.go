@@ -216,3 +216,68 @@ func TestRealTrashApplyAndUndo(t *testing.T) {
 		t.Error("second undo should have nothing to do")
 	}
 }
+
+func TestClearKeepsProtectedItems(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-72 * time.Hour)
+	files := map[string]bool{ // path -> should survive
+		filepath.Join(dir, "a.tmp"):                  false,
+		filepath.Join(dir, "claude", "s", "note.md"): true,
+		filepath.Join(dir, "nest", "z.tmp"):          false,
+		filepath.Join(dir, "nest", "keep", "y.dat"):  true,
+	}
+	for f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{dir, filepath.Join(dir, "a.tmp"), filepath.Join(dir, "claude"), filepath.Join(dir, "nest"),
+		filepath.Join(dir, "nest", "z.tmp"), filepath.Join(dir, "nest", "keep")} {
+		_ = os.Chtimes(p, old, old)
+	}
+	g := NewGuard()
+	g.ProtectNamed(filepath.Join(dir, "claude"), "Claude Code scratchpad")
+	g.ProtectNamed(filepath.Join(dir, "nest", "keep"), "Kept")
+
+	if err := g.CheckContents(dir); err != nil {
+		t.Fatalf("CheckContents refused a dir holding protected items: %v", err)
+	}
+	if err := g.CheckContents(os.TempDir()); err != nil {
+		t.Fatalf("CheckContents refused the temp dir: %v", err)
+	}
+	if err := g.CheckContents(filepath.Join(dir, "claude")); err == nil {
+		t.Fatal("CheckContents allowed clearing a protected tree")
+	}
+	if got := ClearableSizeGuarded(dir, 24*time.Hour, g); got != 200 {
+		t.Fatalf("ClearableSizeGuarded = %d, want 200", got)
+	}
+	if got := ClearableSize(dir, 24*time.Hour); got != 400 {
+		t.Fatalf("ClearableSize = %d, want 400", got)
+	}
+	if kept := g.KeptWithin(dir); len(kept) != 2 {
+		t.Fatalf("KeptWithin = %v", kept)
+	}
+
+	p := New("t", "t")
+	if _, err := p.AddClear(g, dir, "temp", "temp", 24*time.Hour, -1); err != nil {
+		t.Fatal(err)
+	}
+	if p.Actions[0].Size != 200 {
+		t.Fatalf("planned size = %d", p.Actions[0].Size)
+	}
+	e, _ := newTestExecutor(t)
+	e.Guard = g
+	rep := e.Apply(context.Background(), p, []int{1}, nil)
+	if rep.OK != 1 || rep.Freed != 200 {
+		t.Fatalf("report = %+v", rep)
+	}
+	for f, survive := range files {
+		_, err := os.Stat(f)
+		if exists := err == nil; exists != survive {
+			t.Errorf("%s exists=%v, want %v", f, exists, survive)
+		}
+	}
+}

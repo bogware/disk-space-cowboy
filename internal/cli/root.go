@@ -97,6 +97,12 @@ sawbones of storage.`,
 				return &ExitError{Code: ExitUsage, Err: err}
 			}
 			app.Cfg = cfg
+			for _, id := range app.Include {
+				if config.LookupProtectSet(id) == nil {
+					return &ExitError{Code: ExitUsage, Err: fmt.Errorf("--include: unknown protect set %q (known: %s)",
+						id, strings.Join(config.ProtectSetIDs(), ", "))}
+				}
+			}
 			app.JSON = jsonOut
 			p := cfg.Persona
 			if persona != "" {
@@ -122,6 +128,7 @@ sawbones of storage.`,
 	f.BoolVar(&noColor, "no-color", false, "disable color (also honors NO_COLOR)")
 	f.StringVar(&persona, "persona", "", "persona level: off, light, full")
 	f.StringVar(&cfgPath, "config", "", "config file path (default: "+config.ConfigPath()+")")
+	f.StringSliceVar(&app.Include, "include", nil, "let this run touch a protected set, e.g. claude-scratchpad (see `dscowboy protect`)")
 	root.Flags().BoolVarP(&showVers, "version", "v", false, "print version")
 
 	root.AddGroup(
@@ -140,7 +147,7 @@ sawbones of storage.`,
 		newJunkCmd(app), newDupesCmd(app), newHealthCmd(app))
 	add("fix", newCleanCmd(app), newTrashCmd(app), newPlanCmd(app), newUndoCmd(app), newHistoryCmd(app))
 	add("ai", newChatCmd(app), newAskCmd(app))
-	add("setup", newConfigCmd(app), newAuthCmd(app), newProvidersCmd(app), newVersionCmd(app))
+	add("setup", newConfigCmd(app), newProtectCmd(app), newAuthCmd(app), newProvidersCmd(app), newVersionCmd(app))
 	return root
 }
 

@@ -57,7 +57,9 @@ type Config struct {
 	Providers       map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
 	Scan            ScanConfig                `yaml:"scan,omitempty" json:"scan,omitempty"`
 	ProtectedPaths  []string                  `yaml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
-	StaleDays       int                       `yaml:"stale_days,omitempty" json:"stale_days,omitempty"`
+	// Protect switches built-in protection sets (see ProtectSets) on or off.
+	Protect   map[string]bool `yaml:"protect,omitempty" json:"protect,omitempty"`
+	StaleDays int             `yaml:"stale_days,omitempty" json:"stale_days,omitempty"`
 }
 
 // DefaultModels are the balanced-tier models used when none is configured.
@@ -137,6 +139,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("providers.%s.privacy must be strict, standard or full", name)
 		}
 	}
+	for id := range c.Protect {
+		if LookupProtectSet(id) == nil {
+			return fmt.Errorf("unknown protect set %q (known: %s)", id, strings.Join(ProtectSetIDs(), ", "))
+		}
+	}
 	if c.Scan.CacheTTL != "" {
 		if _, err := time.ParseDuration(c.Scan.CacheTTL); err != nil {
 			return fmt.Errorf("scan.cache_ttl: %w", err)
@@ -199,6 +206,18 @@ func (c *Config) Set(key, value string) error {
 	case len(parts) == 2 && parts[0] == "scan" && parts[1] == "one_file_system":
 		b := value == "true" || value == "1" || value == "yes"
 		c.Scan.OneFileSystem = &b
+	case len(parts) == 2 && parts[0] == "protect":
+		if LookupProtectSet(parts[1]) == nil {
+			return fmt.Errorf("unknown protect set %q (known: %s)", parts[1], strings.Join(ProtectSetIDs(), ", "))
+		}
+		b, err := parseBool(value)
+		if err != nil {
+			return fmt.Errorf("protect.%s: %w", parts[1], err)
+		}
+		if c.Protect == nil {
+			c.Protect = map[string]bool{}
+		}
+		c.Protect[parts[1]] = b
 	case len(parts) == 3 && parts[0] == "providers":
 		if !knownProvider(parts[1]) {
 			return fmt.Errorf("unknown provider %q", parts[1])
@@ -237,6 +256,9 @@ func (c *Config) Set(key, value string) error {
 // Keys lists keys accepted by Set, for help text.
 func Keys() []string {
 	k := []string{"persona", "default_provider", "stale_days", "scan.cache_ttl", "scan.one_file_system"}
+	for _, id := range ProtectSetIDs() {
+		k = append(k, "protect."+id)
+	}
 	var pk []string
 	for _, p := range ProviderNames {
 		for _, f := range []string{"model", "privacy", "base_url", "max_tokens"} {
@@ -246,6 +268,16 @@ func Keys() []string {
 	pk = append(pk, "providers.bedrock.region", "providers.bedrock.profile")
 	sort.Strings(pk)
 	return append(k, pk...)
+}
+
+func parseBool(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "false", "0", "no", "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("want true or false, got %q", v)
 }
 
 func knownProvider(n string) bool {

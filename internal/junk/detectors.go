@@ -25,6 +25,19 @@ var registry = []Detector{
 		},
 	},
 	{
+		ID: "claude-sessions", Name: "Claude Code transcripts", Category: "app",
+		Description: "Claude Code session transcripts for projects with no new session in 30 days. " +
+			"Only offered when the claude-sessions protection is off.",
+		Find: func(c *Context) ([]Finding, error) {
+			dir := c.Getenv("CLAUDE_CONFIG_DIR")
+			if dir == "" {
+				dir = filepath.Join(c.Home, ".claude")
+			}
+			return dirFinding(filepath.Join(dir, "projects"), "Claude Code transcripts", Review,
+				"projects with no new session in 30 days; --resume can't reopen them", 30*day), nil
+		},
+	},
+	{
 		ID: "trash", Name: "Trash / Recycle Bin", Category: "trash",
 		Description: "Items already in the OS trash still take up space until it is emptied.",
 		Find: func(c *Context) ([]Finding, error) {

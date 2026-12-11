@@ -28,7 +28,7 @@ func (app *App) runJunk(ctx context.Context, only, roots []string) (*junk.Report
 		ticks.Add(1)
 		return "Checking caches, temp files and leftovers…"
 	})
-	rep, err := junk.Run(ctx, junk.Options{Only: only, Roots: expanded}, nil)
+	rep, err := junk.Run(ctx, junk.Options{Only: only, Roots: expanded, Guard: app.Guard()}, nil)
 	sp.Stop()
 	return rep, err
 }
@@ -104,6 +104,7 @@ func listDetectors(app *App) error {
 func renderJunk(app *App, rep *junk.Report) {
 	if len(rep.Findings) == 0 {
 		fmt.Fprintln(app.Out, "No reclaimable junk found.")
+		renderProtected(app, rep)
 		app.say(ui.Flavor(app.Persona, "nothing-found"))
 		return
 	}
@@ -150,6 +151,7 @@ func renderJunk(app *App, rep *junk.Report) {
 			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", ui.Bytes(f.Size), f.Name, ui.Paint(ui.S.Accent, f.Advice))
 		}
 	}
+	renderProtected(app, rep)
 	for id, e := range rep.Errors {
 		app.warnf("%s: %s", id, e)
 	}
@@ -215,4 +217,15 @@ use --trash to send everything to the OS trash instead.`,
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show and save the plan without running it")
 	cmd.Flags().StringVar(&minSize, "min-size", "1MB", "skip findings smaller than this")
 	return cmd
+}
+
+// renderProtected lists findings a protection kept out of the report.
+func renderProtected(app *App, rep *junk.Report) {
+	if len(rep.Protected) == 0 {
+		return
+	}
+	fmt.Fprintln(app.Out, "\n"+ui.Paint(ui.S.Header, "Protected (left alone; see `dscowboy protect`)"))
+	for _, f := range rep.Protected {
+		fmt.Fprintf(app.Out, "  %9s  %s %s\n", ui.Bytes(f.Size), f.Name, ui.Paint(ui.S.Muted, "· "+f.Note))
+	}
 }

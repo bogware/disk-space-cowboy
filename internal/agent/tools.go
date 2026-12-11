@@ -228,7 +228,7 @@ func (a *Agent) tools() []tool {
 					}
 					roots = append(roots, p)
 				}
-				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots}, nil)
+				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots, Guard: a.Deps.Guard}, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -248,7 +248,15 @@ func (a *Agent) tools() []tool {
 					}
 					fs = append(fs, m)
 				}
-				return map[string]any{"total_reclaimable": ui.Bytes(rep.Total), "findings": fs, "errors": rep.Errors}, nil
+				out := map[string]any{"total_reclaimable": ui.Bytes(rep.Total), "findings": fs, "errors": rep.Errors}
+				if len(rep.Protected) > 0 {
+					var kept []map[string]any
+					for _, f := range rep.Protected {
+						kept = append(kept, map[string]any{"name": f.Name, "size": ui.Bytes(f.Size), "note": f.Note})
+					}
+					out["protected_not_offered"] = kept
+				}
+				return out, nil
 			},
 		},
 		{

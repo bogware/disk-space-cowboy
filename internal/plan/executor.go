@@ -139,14 +139,7 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 			r.Error = err.Error()
 			return r
 		}
-		if e.Guard != nil {
-			if err := e.Guard.CheckContents(a.Path); err != nil {
-				r.Skipped = true
-				r.Error = err.Error()
-				return r
-			}
-		}
-		freed, busy, err := clearDir(ctx, a.Path, a.OlderThan, e.Remove)
+		freed, busy, err := clearDir(ctx, a.Path, a.OlderThan, e.Guard, e.Remove)
 		r.Freed = freed
 		switch {
 		case err != nil:
@@ -186,9 +179,10 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 	return r
 }
 
-// clearDir removes entries of dir (older than olderThan when > 0). Entries that
-// cannot be removed (in use, permission) are counted, not fatal.
-func clearDir(ctx context.Context, dir string, olderThan time.Duration, remove func(string) error) (freed int64, busy int, err error) {
+// clearDir removes entries of dir (older than olderThan when > 0). Entries
+// that cannot be removed (in use, permission) are counted, not fatal. Entries
+// the guard protects are kept; directories holding one are cleared around it.
+func clearDir(ctx context.Context, dir string, olderThan time.Duration, g *Guard, remove func(string) error) (freed int64, busy int, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, 0, err
@@ -199,8 +193,17 @@ func clearDir(ctx context.Context, dir string, olderThan time.Duration, remove f
 			break
 		}
 		p := filepath.Join(dir, en.Name())
+		if g.Covered(p) {
+			continue
+		}
 		info, ierr := os.Lstat(p)
 		if ierr != nil {
+			continue
+		}
+		if info.IsDir() && g.Shelters(p) {
+			f, b, _ := clearDir(ctx, p, olderThan, g, remove)
+			freed += f
+			busy += b
 			continue
 		}
 		if olderThan > 0 && info.ModTime().After(cut) {
@@ -228,7 +231,12 @@ var ErrChanged = errors.New("changed since the plan was made; re-plan to include
 
 func (e *Executor) validatePath(a Action) error {
 	if e.Guard != nil {
-		if err := e.Guard.Check(a.Path); err != nil {
+		check := e.Guard.Check
+		if a.Kind == KindClear {
+			// A clear keeps the folder itself and skips protected items inside.
+			check = e.Guard.CheckContents
+		}
+		if err := check(a.Path); err != nil {
 			return err
 		}
 	}

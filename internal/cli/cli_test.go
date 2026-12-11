@@ -144,3 +144,69 @@ func TestUndoNothing(t *testing.T) {
 		t.Errorf("history: %d %s", code, out)
 	}
 }
+
+func TestProtectCommandAndInclude(t *testing.T) {
+	dir := cliEnv(t)
+	code, out, errs := runCLI(t, "protect")
+	if code != ExitOK || !strings.Contains(out, "claude-sessions") || !strings.Contains(out, "claude-scratchpad") {
+		t.Fatalf("protect: %d %s %s", code, out, errs)
+	}
+	if code, _, errs := runCLI(t, "protect", "off", "claude-scratchpad"); code != ExitOK {
+		t.Fatalf("protect off: %d %s", code, errs)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+	if !strings.Contains(string(data), "claude-scratchpad: false") {
+		t.Fatalf("config: %s", data)
+	}
+	if code, _, _ := runCLI(t, "protect", "off", "nope"); code != ExitUsage {
+		t.Errorf("unknown set exit = %d", code)
+	}
+	if code, _, _ := runCLI(t, "--include", "nope", "version"); code != ExitUsage {
+		t.Errorf("--include unknown exit = %d", code)
+	}
+	code, out, _ = runCLI(t, "--json", "--include", "claude-sessions", "protect")
+	if code != ExitOK {
+		t.Fatalf("json protect: %d", code)
+	}
+	var res struct {
+		Sets []struct {
+			ID        string `json:"id"`
+			Protected bool   `json:"protected"`
+		} `json:"sets"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range res.Sets {
+		if s.Protected {
+			t.Errorf("%s still protected (scratchpad off in config, sessions --include)", s.ID)
+		}
+	}
+}
+
+func TestTrashRefusesClaudeSessions(t *testing.T) {
+	cliEnv(t)
+	cfgDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
+	tr := filepath.Join(cfgDir, "projects", "p", "s.jsonl")
+	if err := os.MkdirAll(filepath.Dir(tr), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tr, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCLI(t, "trash", tr)
+	if code == ExitOK || code == ExitDeclined || !strings.Contains(out+errs, "protected") {
+		t.Errorf("trash transcript: exit %d %s %s", code, out, errs)
+	}
+	if _, err := os.Stat(tr); err != nil {
+		t.Fatal("transcript touched")
+	}
+	// With --include the guard lets it through to the (non-interactive) approval step.
+	if code, _, errs := runCLI(t, "--include", "claude-sessions", "trash", tr); code != ExitDeclined {
+		t.Errorf("trash --include: exit %d %s", code, errs)
+	}
+	if _, err := os.Stat(tr); err != nil {
+		t.Fatal("transcript touched without approval")
+	}
+}

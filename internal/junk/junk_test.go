@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 )
@@ -76,5 +78,63 @@ func TestRegistryIDsUnique(t *testing.T) {
 			t.Fatalf("duplicate detector id %s", d.ID)
 		}
 		seen[d.ID] = true
+	}
+}
+
+func TestGuardFiltersFindings(t *testing.T) {
+	home := t.TempDir()
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	tr := filepath.Join(home, ".claude", "projects", "proj", "s1.jsonl")
+	mk(t, tr, 5000)
+	for _, p := range []string{tr, filepath.Dir(tr)} {
+		_ = os.Chtimes(p, old, old)
+	}
+	c := DefaultContext(context.Background())
+	c.Home = home
+	c.Getenv = func(string) string { return "" }
+
+	// Unprotected: offered as a review finding.
+	rep, err := Run(context.Background(), Options{Only: []string{"claude-sessions"}, Guard: plan.NewGuard()}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Size != 5000 || rep.Findings[0].Safety != Review {
+		t.Fatalf("unprotected findings = %+v", rep.Findings)
+	}
+
+	// Protected: moved to Protected, not counted.
+	g := plan.NewGuard()
+	g.ProtectNamed(filepath.Join(home, ".claude", "projects"), "Claude Code sessions")
+	rep, err = Run(context.Background(), Options{Only: []string{"claude-sessions"}, Guard: g}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 0 || rep.Total != 0 || len(rep.Protected) != 1 {
+		t.Fatalf("protected run: findings=%+v protected=%+v", rep.Findings, rep.Protected)
+	}
+	if !strings.Contains(rep.Protected[0].Note, "Claude Code sessions") {
+		t.Fatalf("note = %q", rep.Protected[0].Note)
+	}
+}
+
+func TestGuardTrimsClearFinding(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-72 * time.Hour)
+	mk(t, filepath.Join(dir, "junk.tmp"), 300)
+	mk(t, filepath.Join(dir, "claude", "pad.md"), 700)
+	for _, p := range []string{filepath.Join(dir, "junk.tmp"), filepath.Join(dir, "claude")} {
+		_ = os.Chtimes(p, old, old)
+	}
+	g := plan.NewGuard()
+	g.ProtectNamed(filepath.Join(dir, "claude"), "Claude Code scratchpad")
+	f := dirFinding(dir, "Temporary files", Safe, "files in use are skipped", day)[0]
+	if f.Size != 1000 {
+		t.Fatalf("raw size = %d", f.Size)
+	}
+	if guarded(g, &f) {
+		t.Fatal("clear of a folder holding protected items was dropped")
+	}
+	if f.Size != 300 || !strings.Contains(f.Note, "keeps Claude Code scratchpad") {
+		t.Fatalf("trimmed = %d %q", f.Size, f.Note)
 	}
 }

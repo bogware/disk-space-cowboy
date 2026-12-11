@@ -186,7 +186,7 @@ func (p *Plan) AddClear(g *Guard, dir, reason, category string, olderThan time.D
 		return nil, fmt.Errorf("%s is not a directory", abs)
 	}
 	if size < 0 {
-		size = ClearableSize(abs, olderThan)
+		size = ClearableSizeGuarded(abs, olderThan, g)
 	}
 	p.Actions = append(p.Actions, Action{
 		ID: len(p.Actions) + 1, Kind: KindClear, Path: abs, Size: size, Reason: reason,
@@ -198,6 +198,11 @@ func (p *Plan) AddClear(g *Guard, dir, reason, category string, olderThan time.D
 
 // ClearableSize sums what a clear action on dir would remove.
 func ClearableSize(dir string, olderThan time.Duration) int64 {
+	return ClearableSizeGuarded(dir, olderThan, nil)
+}
+
+// ClearableSizeGuarded is ClearableSize leaving out what g protects.
+func ClearableSizeGuarded(dir string, olderThan time.Duration, g *Guard) int64 {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
@@ -205,15 +210,24 @@ func ClearableSize(dir string, olderThan time.Duration) int64 {
 	cut := time.Now().Add(-olderThan)
 	var total int64
 	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		if g.Covered(p) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
+			continue
+		}
+		isDir := info.IsDir() && info.Mode()&os.ModeSymlink == 0
+		if isDir && g.Shelters(p) {
+			total += ClearableSizeGuarded(p, olderThan, g)
 			continue
 		}
 		if olderThan > 0 && info.ModTime().After(cut) {
 			continue
 		}
-		if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-			total += DirSize(filepath.Join(dir, e.Name()))
+		if isDir {
+			total += DirSize(p)
 		} else if info.Mode().IsRegular() {
 			total += info.Size()
 		}

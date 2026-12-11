@@ -76,14 +76,19 @@ type Context struct {
 type Options struct {
 	Only  []string // detector IDs or categories; empty = all applicable
 	Roots []string // for dev-artifact detectors
+	// Guard, when set, drops findings it protects and leaves protected items
+	// out of the size of clears that contain them.
+	Guard *plan.Guard
 }
 
 // Report is the result of running detectors.
 type Report struct {
-	Findings []Finding         `json:"findings"`
-	Errors   map[string]string `json:"errors,omitempty"`
-	Total    int64             `json:"total"`
-	Duration time.Duration     `json:"duration_ns"`
+	Findings []Finding `json:"findings"`
+	// Protected holds findings left out because a protection covers them.
+	Protected []Finding         `json:"protected,omitempty"`
+	Errors    map[string]string `json:"errors,omitempty"`
+	Total     int64             `json:"total"`
+	Duration  time.Duration     `json:"duration_ns"`
 }
 
 // ByCategory sums actionable finding sizes per detector category.
@@ -169,6 +174,13 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 					continue
 				}
 				f.Detector = d.ID
+				if guarded(opts.Guard, &f) {
+					rep.Protected = append(rep.Protected, f)
+					continue
+				}
+				if f.Size <= 0 && f.Advice == "" {
+					continue
+				}
 				rep.Findings = append(rep.Findings, f)
 			}
 		}(d)
@@ -183,6 +195,7 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 		}
 		return rep.Findings[i].Path < rep.Findings[j].Path
 	})
+	sort.SliceStable(rep.Protected, func(i, j int) bool { return rep.Protected[i].Size > rep.Protected[j].Size })
 	counts := map[string]int{}
 	for i := range rep.Findings {
 		f := &rep.Findings[i]
@@ -194,6 +207,44 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	}
 	rep.Duration = time.Since(start)
 	return rep, nil
+}
+
+// guarded applies g to f. It reports true when f is protected as a whole;
+// otherwise it trims protected items out of a clear's size and notes them.
+func guarded(g *plan.Guard, f *Finding) bool {
+	if g == nil || f.Path == "" || f.Advice != "" {
+		return false
+	}
+	switch f.Kind {
+	case plan.KindClear:
+		if g.CheckContents(f.Path) != nil {
+			f.Note = protectedNote(g, f.Path)
+			return true
+		}
+		if kept := g.KeptWithin(f.Path); len(kept) > 0 || g.Shelters(f.Path) {
+			f.Size = plan.ClearableSizeGuarded(f.Path, f.OlderThan, g)
+			if len(kept) > 0 {
+				note := "keeps " + strings.Join(kept, ", ")
+				if f.Note != "" {
+					note = f.Note + "; " + note
+				}
+				f.Note = note
+			}
+		}
+	case plan.KindDelete, plan.KindTrash:
+		if g.Check(f.Path) != nil {
+			f.Note = protectedNote(g, f.Path)
+			return true
+		}
+	}
+	return false
+}
+
+func protectedNote(g *plan.Guard, path string) string {
+	if l := g.Label(path); l != "" {
+		return "protected: " + l
+	}
+	return "protected"
 }
 
 // AddToPlan converts findings into plan actions. useTrash forces trash

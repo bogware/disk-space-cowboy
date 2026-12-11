@@ -59,6 +59,19 @@ directory itself, OS directories (`C:\Windows`, `C:\Program Files*`, `/System`,
 `/usr`, `/bin`, `/etc`, …), the dscowboy state/config dirs, plus user-configured
 `protected_paths`.
 
+**Protected sets** (`config.ProtectSets`) are named groups of app data added to
+the guard as labelled trees: `claude-sessions` (Claude Code transcripts,
+checkpoints, prompt history) and `claude-scratchpad` (Claude Code's temp
+folders). Both are on by default; `protect.<id>: false` in the config or
+`--include <id>` for one run switches one off.
+
+A protected tree *inside* a folder does not block a `clear` of that folder: the
+size estimate and the executor both skip protected entries and descend into
+directories that hold one (`Guard.Covered` / `Guard.Shelters`). Junk findings
+that a protection covers entirely are reported separately as protected, never
+offered. `trash`/`delete` of a path inside or containing a protected tree is
+refused as before.
+
 ### Privileges
 
 dscowboy never self-elevates. When something needs admin/root (SMART data,

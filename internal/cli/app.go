@@ -59,6 +59,8 @@ type App struct {
 	StateDir string
 	CacheDir string
 	Version  string
+	// Include lists protection sets switched off for this run (--include).
+	Include []string
 
 	once  sync.Once
 	guard *plan.Guard
@@ -76,8 +78,26 @@ func (a *App) Guard() *plan.Guard {
 		a.guard = plan.NewGuard(extra...)
 		a.guard.ProtectTree(a.StateDir)
 		a.guard.ProtectTree(filepath.Dir(a.CfgPath))
+		for _, set := range config.ProtectSets {
+			if !a.SetProtected(set.ID) {
+				continue
+			}
+			for _, p := range set.Paths() {
+				a.guard.ProtectNamed(p, set.Name)
+			}
+		}
 	})
 	return a.guard
+}
+
+// SetProtected reports whether a protection set is on for this run.
+func (a *App) SetProtected(id string) bool {
+	for _, inc := range a.Include {
+		if inc == id {
+			return false
+		}
+	}
+	return a.Cfg.Protected(id)
 }
 
 // ScanCache returns the scan cache.

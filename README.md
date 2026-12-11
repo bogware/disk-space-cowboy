@@ -98,11 +98,13 @@ Run `dscowboy <command> --help` for every option.
 | | `ask "<question>"` | One-off question; Doc uses the same tools (`--show-prompt`). |
 | | `--explain` | On `scan`, `top`, `types`, `stale`, `junk`, `dupes`, `health`: adds commentary on the results. |
 | Setup | `config show\|path\|set\|init` | Settings. |
+| | `protect [on\|off <set>]` | What dscowboy never touches, such as Claude Code sessions. |
 | | `auth set\|remove\|status` | Store API keys in the OS keychain. |
 | | `providers [test]` | Providers, models, privacy and credential status. |
 
 Global flags: `--json` (machine-readable output; no prompts, no persona),
-`--no-color` (`NO_COLOR` is also honored), `--persona off|light|full`, `--config`.
+`--no-color` (`NO_COLOR` is also honored), `--persona off|light|full`, `--config`,
+`--include <set>` (let one run touch a protected set).
 
 ## Safety model
 
@@ -135,6 +137,23 @@ Global flags: `--json` (machine-readable output; no prompts, no persona),
 - SSH and GPG keys
 - dscowboy's own state and config
 - anything you add to `protected_paths`
+- the protected sets below, unless you switch them off
+
+**Protected sets** are named groups of app data that dscowboy leaves alone by
+default. A cleanup that contains one (such as your temp folder) clears around it.
+A plan that names one is refused, and Doc can't propose changes to it.
+
+| Set | Covers | Default |
+|---|---|---|
+| `claude-sessions` | Claude Code transcripts, checkpoints and prompt history (`~/.claude/projects`, `file-history`, `sessions`, `history.jsonl`; honors `CLAUDE_CONFIG_DIR`) | protected |
+| `claude-scratchpad` | Claude Code's temp folders (`<temp>/claude`, `<temp>/claude-*`): scratchpads, task output, extracted skills, screenshots | protected |
+
+```sh
+dscowboy protect                              # list sets and what they cover
+dscowboy protect off claude-scratchpad        # from now on, temp cleanups include it
+dscowboy clean --include claude-sessions      # one run only: offers transcripts of
+                                              # projects with no session in 30 days
+```
 
 dscowboy never elevates itself. When something needs Administrator or root
 access, it tells you what was skipped and gives you the command to run yourself.
@@ -220,6 +239,9 @@ scan:
   cache_ttl: 15m          # reuse scan results for this long
 protected_paths:
   - ~/Archive
+protect:                  # built-in sets; both default to true
+  claude-sessions: true
+  claude-scratchpad: true
 providers:
   anthropic: { model: claude-sonnet-5-5, privacy: standard }
   ollama:    { model: qwen3:8b, privacy: full, base_url: http://localhost:11434 }
