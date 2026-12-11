@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -109,7 +110,7 @@ func (a *Anthropic) Chat(ctx context.Context, req Request, onText func(string)) 
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return nil, wrapErr(a.name, err)
+		return nil, a.explainErr(err)
 	}
 
 	out := Message{Role: RoleAssistant, Provider: a.name}
@@ -139,6 +140,22 @@ func (a *Anthropic) Chat(ctx context.Context, req Request, onText func(string)) 
 	return &Response{Message: out, StopReason: stop,
 		Usage: Usage{InputTokens: msg.Usage.InputTokens + msg.Usage.CacheReadInputTokens + msg.Usage.CacheCreationInputTokens,
 			OutputTokens: msg.Usage.OutputTokens}}, nil
+}
+
+// explainErr adds a setup hint to authentication failures. SDK errors already
+// start with "anthropic:", so they are not prefixed again.
+func (a *Anthropic) explainErr(err error) error {
+	var apiErr *anthropic.Error
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == 401 || apiErr.StatusCode == 403) {
+		if a.name == "bedrock" {
+			return fmt.Errorf("%w\nhint: check your AWS credentials, region and Bedrock model access", err)
+		}
+		return fmt.Errorf("%w\nhint: set ANTHROPIC_API_KEY, run `dscowboy auth set anthropic`, or sign in with `ant auth login`", err)
+	}
+	if a.name == "bedrock" {
+		return wrapErr(a.name, err)
+	}
+	return err
 }
 
 func (a *Anthropic) toParams(msgs []Message) []anthropic.MessageParam {

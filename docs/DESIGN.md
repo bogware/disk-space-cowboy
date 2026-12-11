@@ -48,6 +48,7 @@ All mutations follow **Plan → Approve → Execute → Journal**.
 |---|---|---|
 | `trash` | Move to the OS trash (Recycle Bin / Trash / XDG Trash). Default for deletes. | Yes (`dscowboy undo`, or the OS's own restore) |
 | `delete` | Permanent removal. Only offered for regenerable caches where trashing makes no sense, and always labelled irreversible. | No |
+| `clear` | Delete a cache or temp directory's *contents* (optionally only entries older than N days), keeping the directory itself. Files in use are skipped. | No |
 | `command` | Run a fixed, built-in cleanup command (e.g. `docker system prune -f`, `go clean -cache`). Argv comes from compiled-in detectors only — never from model output. | No |
 | `empty-trash` | Empty the OS trash (per volume on Windows). | No |
 

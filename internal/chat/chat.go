@@ -20,6 +20,7 @@ import (
 	"github.com/bogware/disk-space-cowboy/internal/agent"
 	"github.com/bogware/disk-space-cowboy/internal/approve"
 	"github.com/bogware/disk-space-cowboy/internal/config"
+	"github.com/bogware/disk-space-cowboy/internal/llm"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
 )
@@ -34,6 +35,11 @@ type Options struct {
 	Model    string
 	Resume   string // session id, "last", or "" for a new session
 	Out      io.Writer
+
+	// For tests: a provider to use instead of building one from config, and
+	// scripted input in place of the terminal.
+	provider llm.Provider
+	stdin    io.Reader
 }
 
 type repl struct {
@@ -72,8 +78,12 @@ func Run(opts Options) error {
 			opts.Model = s.Model
 		}
 	}
-	prov, red, err := agent.NewProvider(ctx, opts.Cfg, opts.Provider, opts.Model)
-	if err != nil {
+	var prov llm.Provider
+	var red *agent.Redactor
+	var err error
+	if opts.provider != nil {
+		prov, red = opts.provider, agent.NewRedactor(opts.Cfg.Provider(opts.provider.Name()).Privacy)
+	} else if prov, red, err = agent.NewProvider(ctx, opts.Cfg, opts.Provider, opts.Model); err != nil {
 		return err
 	}
 	red.Restore(sess.Handles)
@@ -86,13 +96,20 @@ func Run(opts Options) error {
 	if ui.ColorEnabled() {
 		prompt = userPrompt
 	}
-	rl, err := readline.NewFromConfig(&readline.Config{
+	rlCfg := &readline.Config{
 		Prompt:          prompt,
 		HistoryFile:     filepath.Join(opts.StateDir, "chat_history"),
 		HistoryLimit:    1000,
 		InterruptPrompt: "^C",
 		EOFPrompt:       "",
-	})
+	}
+	if opts.stdin != nil {
+		rlCfg.Stdin = opts.stdin
+		rlCfg.Stdout = opts.Out
+		rlCfg.FuncIsTerminal = func() bool { return false }
+		rlCfg.HistoryFile = ""
+	}
+	rl, err := readline.NewFromConfig(rlCfg)
 	if err != nil {
 		return err
 	}
@@ -447,7 +464,11 @@ type rlReader struct{ rl *readline.Instance }
 func (r rlReader) ReadLine(prompt string) (string, error) {
 	old := r.rl.GetConfig().Prompt
 	r.rl.SetPrompt(prompt)
-	defer r.rl.SetPrompt(old)
+	r.rl.DisableHistory()
+	defer func() {
+		r.rl.SetPrompt(old)
+		r.rl.EnableHistory()
+	}()
 	line, err := r.rl.ReadLine()
 	if errors.Is(err, readline.ErrInterrupt) {
 		return "", nil // Ctrl-C at an approval prompt declines

@@ -110,7 +110,15 @@ func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (*R
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("ollama: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("ollama: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		if resp.StatusCode == http.StatusNotFound {
+			hint := "\nhint: run `ollama pull " + o.model + "`"
+			if models, lerr := o.ListModels(ctx); lerr == nil && len(models) > 0 {
+				hint += " or pick an installed model, e.g. `dscowboy config set providers.ollama.model " + models[0] + "` (installed: " + strings.Join(models, ", ") + ")"
+			}
+			err = fmt.Errorf("%w%s", err, hint)
+		}
+		return nil, err
 	}
 
 	out := Message{Role: RoleAssistant, Provider: "ollama"}

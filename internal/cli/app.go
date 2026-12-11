@@ -67,7 +67,13 @@ type App struct {
 // Guard returns the path guard with user and dscowboy paths protected.
 func (a *App) Guard() *plan.Guard {
 	a.once.Do(func() {
-		a.guard = plan.NewGuard(a.Cfg.ProtectedPaths...)
+		var extra []string
+		for _, p := range a.Cfg.ProtectedPaths {
+			if abs, err := expandPath(p); err == nil {
+				extra = append(extra, abs)
+			}
+		}
+		a.guard = plan.NewGuard(extra...)
 		a.guard.ProtectTree(a.StateDir)
 		a.guard.ProtectTree(filepath.Dir(a.CfgPath))
 	})
