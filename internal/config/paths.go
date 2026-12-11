@@ -58,7 +58,9 @@ func CacheDir() string {
 		return p
 	}
 	d, err := os.UserCacheDir()
-	if err != nil {
+	if err != nil || runtime.GOOS == "windows" {
+		// On Windows the cache and state roots are both %LocalAppData%;
+		// keep the cache in its own subfolder.
 		return filepath.Join(StateDir(), "cache")
 	}
 	return filepath.Join(d, appName)

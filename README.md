@@ -229,7 +229,7 @@ providers:
 |---|---|---|
 | Config | OS config folder, `dscowboy/config.yaml` | `DSCOWBOY_CONFIG` |
 | State (plans, journal, chat sessions, volume history) | `%LocalAppData%\dscowboy`, `~/Library/Application Support/dscowboy`, or `$XDG_STATE_HOME/dscowboy` | `DSCOWBOY_STATE_DIR` |
-| Cache (scan results) | OS cache folder, `dscowboy` | `DSCOWBOY_CACHE_DIR` |
+| Cache (scan results) | `%LocalAppData%\dscowboy\cache`, or the OS cache folder + `dscowboy` | `DSCOWBOY_CACHE_DIR` |
 
 Chat sessions and plans stay on your machine.
 
