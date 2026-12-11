@@ -162,3 +162,57 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatal("path traversal id accepted")
 	}
 }
+
+// TestRealTrashApplyAndUndo runs a plan through the real OS trash and undoes
+// it. Opt-in outside Linux (where XDG trash is redirected to a temp dir).
+func TestRealTrashApplyAndUndo(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+	} else if os.Getenv("DSCOWBOY_TEST_REAL_TRASH") != "1" {
+		t.Skip("set DSCOWBOY_TEST_REAL_TRASH=1 to exercise the real OS trash")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "dscowboy-plan-test.txt")
+	sub := filepath.Join(dir, "dscowboy-plan-test-dir")
+	if err := os.WriteFile(file, []byte("plan test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "inner.txt"), []byte("inner"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g := NewGuard()
+	p := New("real trash test", "test")
+	for _, path := range []string{file, sub} {
+		if _, err := p.AddPath(g, KindTrash, path, "test", "test", -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := NewJournal(t.TempDir())
+	rep := NewExecutor(g, j).Apply(context.Background(), p, []int{1, 2}, nil)
+	for _, r := range rep.Results {
+		if !r.OK {
+			t.Fatalf("action %d failed: %s", r.ActionID, r.Error)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("file still present: %v", err)
+	}
+	restored, failed, err := Undo(j, "")
+	if err != nil || len(failed) > 0 || len(restored) != 2 {
+		t.Fatalf("undo: restored=%d failed=%v err=%v", len(restored), failed, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(sub, "inner.txt")); err != nil || string(data) != "inner" {
+		t.Errorf("folder not restored: %v", err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "plan test" {
+		t.Errorf("file not restored: %v", err)
+	}
+	// Undoing twice finds nothing left to restore.
+	if _, _, err := Undo(j, ""); err == nil {
+		t.Error("second undo should have nothing to do")
+	}
+}
