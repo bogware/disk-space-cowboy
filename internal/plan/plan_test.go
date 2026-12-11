@@ -1,0 +1,164 @@
+package plan
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/bogware/disk-space-cowboy/internal/trash"
+)
+
+func TestGuardRejectsDangerousPaths(t *testing.T) {
+	g := NewGuard()
+	home, _ := os.UserHomeDir()
+	bad := []string{home, filepath.Dir(home), filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, "Documents")}
+	if runtime.GOOS == "windows" {
+		bad = append(bad, `C:\`, `C:\Windows\System32`, os.Getenv("ProgramFiles"))
+	} else {
+		bad = append(bad, "/", "/usr/lib", "/etc/passwd")
+	}
+	for _, p := range bad {
+		if p == "" {
+			continue
+		}
+		if err := g.Check(p); err == nil {
+			t.Errorf("Check(%q) allowed a protected path", p)
+		}
+	}
+	ok := []string{filepath.Join(home, "Downloads", "movie.mkv"), filepath.Join(home, "code", "proj", "node_modules")}
+	for _, p := range ok {
+		if err := g.Check(p); err != nil {
+			t.Errorf("Check(%q) = %v, want allowed", p, err)
+		}
+	}
+}
+
+func TestGuardExtraTrees(t *testing.T) {
+	dir := t.TempDir()
+	g := NewGuard(dir)
+	if err := g.Check(filepath.Join(dir, "x")); err == nil {
+		t.Fatal("extra protected tree not enforced")
+	}
+}
+
+func newTestExecutor(t *testing.T) (*Executor, *[]string) {
+	t.Helper()
+	var trashed []string
+	j := &Journal{Path: filepath.Join(t.TempDir(), "journal.jsonl")}
+	e := &Executor{
+		Guard:   NewGuard(),
+		Journal: j,
+		Trash: func(p string) (trash.Record, error) {
+			trashed = append(trashed, p)
+			dest := p + ".trashed"
+			if err := os.Rename(p, dest); err != nil {
+				return trash.Record{}, err
+			}
+			return trash.Record{Original: p, TrashedPath: dest, Method: "test"}, nil
+		},
+		Remove:     os.RemoveAll,
+		Run:        func(context.Context, []string) error { return nil },
+		EmptyTrash: func() error { return nil },
+	}
+	return e, &trashed
+}
+
+func TestApplyAndUndo(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "one.bin")
+	f2 := filepath.Join(dir, "two.bin")
+	sub := filepath.Join(dir, "cache")
+	for _, f := range []string{f1, f2, filepath.Join(sub, "c.dat")} {
+		_ = os.MkdirAll(filepath.Dir(f), 0o755)
+		if err := os.WriteFile(f, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := NewGuard()
+	p := New("test", "test")
+	if _, err := p.AddPath(g, KindTrash, f1, "dup", "duplicate", -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.AddPath(g, KindTrash, f2, "dup", "duplicate", -1); err != nil {
+		t.Fatal(err)
+	}
+	a, err := p.AddPath(g, KindDelete, sub, "cache", "cache", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Size != 100 {
+		t.Fatalf("dir size = %d", a.Size)
+	}
+	if _, err := p.AddPath(g, KindTrash, filepath.Join(sub, "c.dat"), "x", "x", -1); err == nil {
+		t.Fatal("overlapping path accepted")
+	}
+
+	e, trashed := newTestExecutor(t)
+	// Modify f2 after planning: it must be skipped.
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(f2, make([]byte, 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.Apply(context.Background(), p, []int{1, 2, 3}, nil)
+	if rep.OK != 2 || rep.Skipped != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if len(*trashed) != 1 || (*trashed)[0] != f1 {
+		t.Fatalf("trashed = %v", *trashed)
+	}
+	if _, err := os.Stat(sub); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("delete action did not remove dir")
+	}
+	if p.Status != StatusPartial {
+		t.Fatalf("status = %s", p.Status)
+	}
+
+	restored, failed, err := Undo(e.Journal, "")
+	if err != nil || len(failed) != 0 || len(restored) != 1 {
+		t.Fatalf("undo restored=%v failed=%v err=%v", restored, failed, err)
+	}
+	if _, err := os.Stat(f1); err != nil {
+		t.Fatal("f1 not restored")
+	}
+	if _, _, err := Undo(e.Journal, ""); err == nil {
+		t.Fatal("second undo should have nothing to do")
+	}
+}
+
+func TestApplyOnlySelected(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "keep.txt")
+	_ = os.WriteFile(f, []byte("x"), 0o644)
+	p := New("t", "t")
+	if _, err := p.AddPath(NewGuard(), KindDelete, f, "", "", -1); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := newTestExecutor(t)
+	rep := e.Apply(context.Background(), p, nil, nil)
+	if len(rep.Results) != 0 {
+		t.Fatal("executed unselected action")
+	}
+	if _, err := os.Stat(f); err != nil {
+		t.Fatal("file removed without approval")
+	}
+}
+
+func TestStoreRoundTrip(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	p := New("hello", "cli")
+	p.AddCommand([]string{"go", "clean", "-cache"}, 10, "build cache", "go-build")
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load("last")
+	if err != nil || got.ID != p.ID || got.Actions[0].Command[1] != "clean" {
+		t.Fatalf("load = %+v err=%v", got, err)
+	}
+	if _, err := s.Load("../etc"); err == nil {
+		t.Fatal("path traversal id accepted")
+	}
+}

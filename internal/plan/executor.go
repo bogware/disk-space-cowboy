@@ -1,0 +1,236 @@
+package plan
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/bogware/disk-space-cowboy/internal/trash"
+)
+
+// Result is the outcome of one action.
+type Result struct {
+	ActionID int           `json:"action_id"`
+	OK       bool          `json:"ok"`
+	Skipped  bool          `json:"skipped,omitempty"`
+	Error    string        `json:"error,omitempty"`
+	Freed    int64         `json:"freed"`
+	Trash    *trash.Record `json:"trash,omitempty"`
+}
+
+// Report summarizes an applied plan.
+type Report struct {
+	PlanID  string   `json:"plan_id"`
+	Results []Result `json:"results"`
+	Freed   int64    `json:"freed"`
+	OK      int      `json:"ok"`
+	Failed  int      `json:"failed"`
+	Skipped int      `json:"skipped"`
+}
+
+// Executor carries out approved actions. Its function fields exist so tests
+// can substitute the OS-touching operations.
+type Executor struct {
+	Guard      *Guard
+	Journal    *Journal
+	Trash      func(path string) (trash.Record, error)
+	Remove     func(path string) error
+	Run        func(ctx context.Context, argv []string) error
+	EmptyTrash func() error
+	// AfterChange is called once after any action succeeded (e.g. to clear caches).
+	AfterChange func()
+}
+
+// NewExecutor returns an executor wired to the real OS.
+func NewExecutor(g *Guard, j *Journal) *Executor {
+	return &Executor{
+		Guard:      g,
+		Journal:    j,
+		Trash:      trash.Trash,
+		Remove:     os.RemoveAll,
+		Run:        runCommand,
+		EmptyTrash: trash.Empty,
+	}
+}
+
+// Apply executes the selected action IDs of p in order. It never aborts the
+// batch on a single failure. The plan's status is updated.
+func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress func(Action, Result)) Report {
+	rep := Report{PlanID: p.ID}
+	want := map[int]bool{}
+	for _, id := range selected {
+		want[id] = true
+	}
+	for _, a := range p.Actions {
+		if !want[a.ID] {
+			continue
+		}
+		var r Result
+		if err := ctx.Err(); err != nil {
+			r = Result{ActionID: a.ID, Skipped: true, Error: "cancelled"}
+		} else {
+			r = e.applyOne(ctx, a)
+		}
+		switch {
+		case r.OK:
+			rep.OK++
+			rep.Freed += r.Freed
+		case r.Skipped:
+			rep.Skipped++
+		default:
+			rep.Failed++
+		}
+		rep.Results = append(rep.Results, r)
+		if e.Journal != nil && !r.Skipped {
+			_ = e.Journal.Append(Entry{
+				Time: time.Now(), PlanID: p.ID, ActionID: a.ID, Kind: a.Kind, Path: a.Path,
+				Command: a.Command, Size: a.Size, OK: r.OK, Error: r.Error, Trash: r.Trash,
+			})
+		}
+		if progress != nil {
+			progress(a, r)
+		}
+	}
+	switch {
+	case rep.OK == 0 && (rep.Failed > 0 || rep.Skipped > 0):
+		p.Status = StatusFailed
+	case rep.Failed > 0 || rep.Skipped > 0 || len(selected) < len(p.Actions):
+		p.Status = StatusPartial
+	default:
+		p.Status = StatusApplied
+	}
+	p.AppliedAt = time.Now()
+	if rep.OK > 0 && e.AfterChange != nil {
+		e.AfterChange()
+	}
+	return rep
+}
+
+func (e *Executor) applyOne(ctx context.Context, a Action) Result {
+	r := Result{ActionID: a.ID}
+	switch a.Kind {
+	case KindTrash, KindDelete:
+		if err := e.validatePath(a); err != nil {
+			r.Skipped = true
+			r.Error = err.Error()
+			return r
+		}
+		if a.Kind == KindTrash {
+			rec, err := e.Trash(a.Path)
+			if err != nil {
+				r.Error = err.Error()
+				return r
+			}
+			r.Trash = &rec
+		} else if err := e.Remove(a.Path); err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		r.OK = true
+		r.Freed = a.Size
+	case KindCommand:
+		if len(a.Command) == 0 {
+			r.Error = "empty command"
+			return r
+		}
+		if _, err := exec.LookPath(a.Command[0]); err != nil {
+			r.Skipped = true
+			r.Error = fmt.Sprintf("%s not found on PATH", a.Command[0])
+			return r
+		}
+		if err := e.Run(ctx, a.Command); err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		r.OK = true
+		r.Freed = a.Size
+	case KindEmptyTrash:
+		if err := e.EmptyTrash(); err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		r.OK = true
+		r.Freed = a.Size
+	default:
+		r.Error = fmt.Sprintf("unknown action kind %q", a.Kind)
+	}
+	return r
+}
+
+// ErrChanged is reported when an item changed between planning and execution.
+var ErrChanged = errors.New("changed since the plan was made; re-plan to include it")
+
+func (e *Executor) validatePath(a Action) error {
+	if e.Guard != nil {
+		if err := e.Guard.Check(a.Path); err != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(a.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("already gone")
+		}
+		return err
+	}
+	if fp := a.Fingerprint; fp != nil {
+		if info.IsDir() != fp.IsDir {
+			return ErrChanged
+		}
+		if !fp.IsDir && (info.Size() != fp.Size || !info.ModTime().Equal(fp.ModTime)) {
+			return ErrChanged
+		}
+	}
+	return nil
+}
+
+func runCommand(ctx context.Context, argv []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		msg := bytes.TrimSpace(out.Bytes())
+		if len(msg) > 500 {
+			msg = msg[len(msg)-500:]
+		}
+		return fmt.Errorf("%v: %s", err, msg)
+	}
+	return nil
+}
+
+// Undo restores restorable trashed items of planID (or the latest plan).
+func Undo(j *Journal, planID string) (restored []Entry, failed map[string]error, err error) {
+	if planID == "" {
+		planID, err = j.LastRestorablePlan()
+		if err != nil {
+			return nil, nil, err
+		}
+		if planID == "" {
+			return nil, nil, errors.New("nothing to undo")
+		}
+	}
+	items, err := j.Restorable(planID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil, fmt.Errorf("nothing to undo for plan %s", planID)
+	}
+	failed = map[string]error{}
+	for _, it := range items {
+		if rerr := trash.Restore(*it.Trash); rerr != nil {
+			failed[it.Path] = rerr
+			continue
+		}
+		restored = append(restored, it)
+		_ = j.Append(Entry{Time: time.Now(), PlanID: it.PlanID, ActionID: it.ActionID, Kind: KindTrash,
+			Path: it.Path, Size: it.Size, OK: true, Restored: true})
+	}
+	return restored, failed, nil
+}

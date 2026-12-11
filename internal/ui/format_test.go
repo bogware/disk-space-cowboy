@@ -1,0 +1,32 @@
+package ui
+
+import "testing"
+
+func TestBytes(t *testing.T) {
+	cases := map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.00 KB", 1536 << 20: "1.50 GB", 150 << 30: "150 GB"}
+	for in, want := range cases {
+		if got := Bytes(in); got != want {
+			t.Errorf("Bytes(%d) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseBytes(t *testing.T) {
+	cases := map[string]int64{"500": 500, "10MB": 10 << 20, "1.5 GiB": 3 << 29, "2g": 2 << 30, "4k": 4096}
+	for in, want := range cases {
+		got, err := ParseBytes(in)
+		if err != nil || got != want {
+			t.Errorf("ParseBytes(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := ParseBytes("12 parsecs"); err == nil {
+		t.Error("accepted bad unit")
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	s := Truncate("/very/long/path/to/some/file.txt", 16)
+	if len([]rune(s)) != 16 {
+		t.Fatalf("len = %d (%q)", len([]rune(s)), s)
+	}
+}
