@@ -16,8 +16,9 @@ Nothing is ever changed without your say-so. Every change starts as a plan, and 
 approve it before anything runs. Files go to your OS trash by default, and
 `dscowboy undo` brings them back.
 
-> **Status:** pre-1.0. The safety model is stable and tested on Windows, macOS and
-> Linux; commands and output may still change. Feedback and bug reports are welcome.
+> **Status:** 0.5, the first public release. The safety model is stable and tested on
+> Windows, macOS and Linux; commands and output may still change before 1.0. Feedback
+> and bug reports are welcome.
 
 ```text
 $ dscowboy junk

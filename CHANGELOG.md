@@ -3,66 +3,61 @@
 All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-12
 
-### Added
-- Space analysis: `volumes` (with fill-up forecast), `scan`, `top`, `types`, `stale`, with a scan cache.
-- Junk detection across temp files, OS trash, browser and package-manager caches,
-  Docker, ML model caches, dev build artifacts, old installers and OS caches.
-- `clean`, `dupes`, `trash`: plan → approve → execute, with a journal and `undo`.
-- `health`: SMART via smartctl, with native Windows, macOS and Linux fallbacks.
-- AI (opt-in): `chat`, `ask` and `--explain` with Doc Bytewell, via Anthropic,
-  Amazon Bedrock, OpenAI or Ollama; per-provider privacy levels.
-- `config`, `auth` (OS keychain) and `providers` commands.
-- Protected sets: Claude Code sessions and scratchpad are left alone by default;
-  `dscowboy protect on|off <set>`, `protect.<set>` in the config, or `--include <set>`
-  for one run. Cleanups clear around protected items instead of refusing.
-- `claude-sessions` junk detector (offered only when that protection is off).
+First public release.
+
+### Find wasted space
+- `volumes` with a fill-up forecast built from usage history; `scan`, `top`,
+  `types` and `stale`, with a scan cache so repeat queries are instant.
 - `grew` and `scan --diff`: every scan keeps a compact record of folder sizes
-  (90 days), so you can see what grew or shrank since the previous scan or
-  `--since 7d`. The AI gets a matching `what_grew` tool.
+  for 90 days, so you can see what grew or shrank since the previous scan or
+  `--since 7d`.
+- `junk`: two dozen detectors for temp files, the OS trash, browser caches,
+  package managers (npm, yarn, pnpm, pip, uv, Go, Cargo, Gradle, Maven, NuGet,
+  Composer, Bun, Homebrew, Conda), Docker, ML model caches, Xcode, GPU shader
+  caches, crash dumps, old installers in Downloads and OS caches; with
+  `--root`, build output such as `node_modules`, `target/` and `.venv`.
+  Recently touched projects' build output is rated "review".
+- `dupes`: size, then partial hash, then full SHA-256. Hard links and the same
+  file reached twice count once; macOS cloud-only files are never downloaded.
 - `vdisks` (Windows): finds WSL and Docker Desktop virtual disks and shows how
-  to compact them; `vdisks compact`, run from an Administrator terminal, shuts
-  down WSL and compacts them with diskpart after you approve. A `wsl-disks`
-  junk detector points at large ones.
-- Install with Homebrew (`brew install --cask bogware/tap/dscowboy`) or Scoop.
+  to compact them; `vdisks compact`, from an Administrator terminal, shuts
+  down WSL and compacts them with diskpart after you approve.
+- `health`: SMART via `smartctl` (without waking sleeping disks), with native
+  Windows, macOS and Linux fallbacks.
 
-### Safety
-- The guard checks every spelling of a path: junctions, symlinked parents,
-  8.3 short names and `C:\Documents and Settings` resolve before the check,
-  and protections registered through an alias also match the real path.
+### Fix it safely
+- `clean`, `dupes --plan`, `trash` and `vdisks compact` all follow plan →
+  approve → execute, with a journal, `history` and `undo`.
+- Approval happens only at an interactive terminal; there is no `--yes`. The
+  approval screen escapes control and bidi characters, prints shortened rows
+  in full, labels AI-written text and discards typed-ahead keys; Ctrl-C or EOF
+  cancels cleanly (exit 4).
+- Each action is re-checked just before it runs: the path must still exist,
+  be unchanged and not be protected. The guard sees through junctions,
+  symlinked parents, 8.3 short names and other aliases.
+- A duplicate is trashed only while its kept copy still exists. Age-limited
+  clears judge a folder by the newest file inside it and skip sockets, pipes,
+  links, other users' files and files in use.
 - Only built-in cleanup commands can run; `plan apply` refuses edited plans,
   plans that fail validation and plans older than 7 days.
-- A duplicate is trashed only while its kept copy still exists.
-- Age-limited clears judge a folder by the newest file inside it and skip
-  sockets, pipes, links and other users' files.
-- Undo never overwrites a file that has taken a restored item's place, and
-  items trashed again after an undo stay restorable.
-- Trash is refused on Windows removable drives (no Recycle Bin).
-- The approval screen escapes control and bidi characters, prints shortened
-  rows in full, labels AI-written text and discards typed-ahead keys;
-  Ctrl-C or EOF cancels cleanly (exit 4).
-- Paths proposed by the AI always go to the trash.
+- Undo never overwrites a file that has taken a restored item's place.
+  Trash is refused on Windows removable drives, which have no Recycle Bin.
+- Protected sets: Claude Code sessions and scratchpad are left alone by
+  default (`dscowboy protect`, or `--include <set>` for one run).
 
-### Privacy
-- Strict privacy also turns paths in free text into handles; usernames are
-  masked only as whole words; `--explain` titles are redacted.
-- Switching provider or tightening privacy starts a fresh conversation, also
-  when resuming a session.
-- Ollama defaults to `full` privacy only for a local host and non-cloud model.
+### Ask the doctor (optional AI)
+- `chat`, `ask` and `--explain` with Doc Bytewell, via Anthropic, Amazon
+  Bedrock, OpenAI or a local Ollama model. The AI can only propose plans, and
+  the paths it proposes always go to the trash.
+- Per-provider privacy levels. Strict privacy replaces paths with handles,
+  also in free text; switching provider or tightening privacy starts a fresh
+  conversation. Ollama defaults to full privacy only for a local, non-cloud
+  model.
 
-### Changed
-- `dupes` treats hard links and the same file reached twice as one file,
-  honors `scan.exclude`, and never reads macOS dataless cloud files.
-- Recently touched projects' build output is rated "review".
-- Hugging Face cleanup targets `hub` and `datasets` only, keeping the token.
-- Volumes are queried in parallel with a timeout; `smartctl` no longer wakes
-  sleeping disks and reports its warning bits.
-- AI: old tool results are trimmed, Anthropic caches the conversation prefix,
-  Ollama gets a 32k context and unique tool-call IDs, and quoted numbers in
-  tool arguments are accepted.
+### Install
+- Binaries for Windows, macOS and Linux (amd64 and arm64), Homebrew
+  (`brew install --cask bogware/tap/dscowboy`) and Scoop.
 
-### Fixed
-- Clearing the temp folder no longer is skipped by the pre-run guard check on Linux (`/tmp`).
-- `junk` no longer waits 20 seconds when Docker Desktop is installed but stopped.
-- Junk category totals now add up to the reported total.
+[0.5.0]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.5.0

@@ -104,7 +104,7 @@ is already running from an Administrator terminal and only then offers the
 plan; a flag can't grant rights, and relaunching through UAC would move the
 approval prompt into another window.
 
-## 3. Capabilities (v1)
+## 3. Capabilities
 
 ### Space analysis
 - `volumes` — mounted volumes, usage bars, and a fill-up forecast from local history.
@@ -248,7 +248,7 @@ never written to the config file or logs.
 - Exit codes: `0` ok · `1` error · `2` usage · `3` partial success · `4` plan declined.
 - `NO_COLOR` respected; `--no-color` flag.
 
-## 6. Non-goals (v1)
+## 6. Non-goals (for now)
 
 - Backups (see ROADMAP).
 - Self-elevation.
