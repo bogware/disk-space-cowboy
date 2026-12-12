@@ -38,3 +38,53 @@ changelog:
       - "^docs:"
       - "^test:"
       - "^chore:"
+
+# Package managers, in the shared bogware tap and bucket (same layout as
+# Bogform's). Each repo is written with its own SSH deploy key; without the
+# key the release still succeeds and that repo is left alone. Prereleases
+# (v1.0.0-rc1) are never published there.
+homebrew_casks:
+  - name: dscowboy
+    binaries: [dscowboy]
+    homepage: https://github.com/bogware/disk-space-cowboy
+    description: Find and safely reclaim wasted disk space
+    directory: Casks
+    skip_upload: '{{ if isEnvSet "HOMEBREW_TAP_SSH_KEY" }}auto{{ else }}true{{ end }}'
+    commit_msg_template: "Update Disk Space Cowboy to {{ .Tag }}"
+    commit_author:
+      name: Disk Space Cowboy release
+      email: dscowboy-release@users.noreply.github.com
+    # The binaries aren't notarized by Apple, so macOS would otherwise refuse
+    # to run them. checksums.txt in the release is the way to verify them.
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/dscowboy"]
+          end
+    repository:
+      owner: bogware
+      name: homebrew-tap
+      branch: main
+      git:
+        url: "git@github.com:bogware/homebrew-tap.git"
+        private_key: '{{ envOrDefault "HOMEBREW_TAP_SSH_KEY" "" }}'
+
+scoops:
+  - name: dscowboy
+    homepage: https://github.com/bogware/disk-space-cowboy
+    description: Find and safely reclaim wasted disk space
+    license: Apache-2.0
+    directory: bucket
+    skip_upload: '{{ if isEnvSet "SCOOP_BUCKET_SSH_KEY" }}auto{{ else }}true{{ end }}'
+    commit_msg_template: "Update Disk Space Cowboy to {{ .Tag }}"
+    commit_author:
+      name: Disk Space Cowboy release
+      email: dscowboy-release@users.noreply.github.com
+    repository:
+      owner: bogware
+      name: scoop-bucket
+      branch: main
+      git:
+        url: "git@github.com:bogware/scoop-bucket.git"
+        private_key: '{{ envOrDefault "SCOOP_BUCKET_SSH_KEY" "" }}'
