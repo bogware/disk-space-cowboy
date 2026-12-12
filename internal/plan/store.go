@@ -94,6 +94,10 @@ func (p *Plan) Validate() error {
 				return fmt.Errorf("action %d: empty command", a.ID)
 			}
 		case KindEmptyTrash:
+		case KindCompact:
+			if !filepath.IsAbs(a.Path) || !strings.EqualFold(filepath.Ext(a.Path), ".vhdx") {
+				return fmt.Errorf("action %d: compact needs an absolute .vhdx path", a.ID)
+			}
 		default:
 			return fmt.Errorf("action %d: unknown kind %q", a.ID, a.Kind)
 		}

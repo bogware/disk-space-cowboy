@@ -19,6 +19,7 @@ import (
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
+	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
 // Exit codes.
@@ -103,7 +104,12 @@ func (a *App) SetProtected(id string) bool {
 
 // ScanCache returns the scan cache.
 func (a *App) ScanCache() *scan.Cache {
-	return &scan.Cache{Dir: a.CacheDir, TTL: a.Cfg.ScanCacheTTL()}
+	return &scan.Cache{Dir: a.CacheDir, TTL: a.Cfg.ScanCacheTTL(), Snapshots: a.Snapshots()}
+}
+
+// Snapshots returns the scan history used by grew and scan --diff.
+func (a *App) Snapshots() *scan.Snapshots {
+	return &scan.Snapshots{Dir: filepath.Join(a.StateDir, "snapshots")}
 }
 
 // Plans returns the plan store.
@@ -116,6 +122,9 @@ func (a *App) Journal() *plan.Journal { return plan.NewJournal(a.StateDir) }
 func (a *App) Executor() *plan.Executor {
 	e := plan.NewExecutor(a.Guard(), a.Journal())
 	e.AllowCommand = junk.KnownCommand
+	if vdisk.Supported {
+		e.Compact = vdisk.Compact
+	}
 	cache := a.ScanCache()
 	e.AfterChange = func() { _ = cache.Clear() }
 	return e

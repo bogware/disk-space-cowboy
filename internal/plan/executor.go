@@ -50,6 +50,9 @@ type Executor struct {
 	// only ever produced by compiled-in detectors; this rejects anything else
 	// (for example a plan file edited on disk). nil rejects every command.
 	AllowCommand func(argv []string) bool
+	// Compact compacts a virtual disk and returns its new size. nil means
+	// this system cannot (the action is skipped).
+	Compact func(ctx context.Context, path string) (int64, error)
 	// AfterChange is called once after any action succeeded (e.g. to clear caches).
 	AfterChange func()
 }
@@ -205,6 +208,25 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 		}
 		r.OK = true
 		r.Freed = a.Size
+	case KindCompact:
+		if e.Compact == nil {
+			r.Skipped = true
+			r.Error = "compacting virtual disks is not supported here"
+			return r
+		}
+		fi, err := os.Stat(a.Path)
+		if err != nil {
+			r.Skipped = true
+			r.Error = err.Error()
+			return r
+		}
+		after, err := e.Compact(ctx, a.Path)
+		if err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		r.OK = true
+		r.Freed = max(0, fi.Size()-after)
 	case KindEmptyTrash:
 		if err := e.EmptyTrash(); err != nil {
 			r.Error = err.Error()

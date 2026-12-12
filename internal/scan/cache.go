@@ -17,6 +17,8 @@ import (
 type Cache struct {
 	Dir string
 	TTL time.Duration
+	// Snapshots, if set, records every scan that actually runs.
+	Snapshots *Snapshots
 }
 
 func (c *Cache) key(opts Options) string {
@@ -103,5 +105,8 @@ func RunCached(ctx context.Context, c *Cache, opts Options, fresh bool) (res *Re
 		return nil, false, err
 	}
 	_ = c.Put(opts, r) // cache failures are non-fatal
+	if c != nil {
+		_ = c.Snapshots.Save(opts, r)
+	}
 	return r, false, nil
 }

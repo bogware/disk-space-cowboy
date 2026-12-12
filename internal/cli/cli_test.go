@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
 // cliEnv points config, state and cache at a temp dir.
@@ -208,5 +210,80 @@ func TestTrashRefusesClaudeSessions(t *testing.T) {
 	}
 	if _, err := os.Stat(tr); err != nil {
 		t.Fatal("transcript touched without approval")
+	}
+}
+
+func TestGrewReportsGrowthSincePreviousScan(t *testing.T) {
+	cliEnv(t)
+	root := t.TempDir()
+	write := func(rel string, size int) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("keep/a.bin", 2<<20)
+	code, out, _ := runCLI(t, "grew", root)
+	if code != ExitOK || !strings.Contains(out, "No earlier scan") {
+		t.Fatalf("first grew: %d %s", code, out)
+	}
+	write("models/m.bin", 3<<20)
+	code, out, errs := runCLI(t, "--json", "grew", root, "--fresh")
+	if code != ExitOK {
+		t.Fatalf("grew exit %d: %s", code, errs)
+	}
+	var d struct {
+		Delta int64 `json:"delta"`
+		Grew  []struct {
+			Path string `json:"path"`
+			New  bool   `json:"new"`
+		} `json:"grew"`
+	}
+	if err := json.Unmarshal([]byte(out), &d); err != nil {
+		t.Fatalf("bad JSON: %v\n%s", err, out)
+	}
+	if d.Delta != 3<<20 || len(d.Grew) != 1 || !strings.HasSuffix(d.Grew[0].Path, "models") {
+		t.Fatalf("grew = %+v", d)
+	}
+	code, out, _ = runCLI(t, "scan", root, "--diff")
+	if code != ExitOK || !strings.Contains(out, "Changes in") || !strings.Contains(out, "models") {
+		t.Fatalf("scan --diff: %d %s", code, out)
+	}
+	if code, _, _ := runCLI(t, "grew", root, "--since", "soon"); code != ExitUsage {
+		t.Fatalf("bad --since exit = %d", code)
+	}
+}
+
+func TestVDisksListsAndNeedsAdmin(t *testing.T) {
+	cliEnv(t)
+	disk := filepath.Join(t.TempDir(), "ext4.vhdx")
+	old := vdiskFinder
+	t.Cleanup(func() { vdiskFinder = old })
+	vdiskFinder = func(context.Context) ([]vdisk.Disk, error) {
+		return []vdisk.Disk{{Name: "Ubuntu", Kind: "wsl", Path: disk, Size: 50 << 30, Used: 20 << 30}}, nil
+	}
+	code, out, _ := runCLI(t, "vdisks")
+	if !vdisk.Supported {
+		if code != ExitOK || !strings.Contains(out, "only needed on Windows") {
+			t.Fatalf("vdisks off Windows: %d %s", code, out)
+		}
+		return
+	}
+	if code != ExitOK || !strings.Contains(out, "Ubuntu") || !strings.Contains(out, "30.0 GB reclaimable") ||
+		!strings.Contains(out, "compact vdisk") || !strings.Contains(out, disk) {
+		t.Fatalf("vdisks: %d %s", code, out)
+	}
+	if vdisk.IsElevated() {
+		t.Skip("running as Administrator; the not-elevated path cannot be checked")
+	}
+	code, out, errs := runCLI(t, "vdisks", "compact")
+	if code != ExitFailure || !strings.Contains(errs, "Administrator") || !strings.Contains(out, "wsl --shutdown") {
+		t.Fatalf("compact without admin: %d\n%s\n%s", code, out, errs)
+	}
+	if code, _, _ := runCLI(t, "vdisks", "compact", "NoSuchDistro"); code != ExitUsage {
+		t.Fatalf("unknown disk name exit = %d", code)
 	}
 }

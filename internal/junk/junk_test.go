@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
 func mk(t *testing.T, path string, size int) {
@@ -158,5 +159,30 @@ func TestDockerSkipsUnresponsiveEngine(t *testing.T) {
 	}
 	if time.Since(start) > dockerProbeTimeout+2*time.Second || len(calls) != 1 {
 		t.Fatalf("waited %v, calls %v", time.Since(start), calls)
+	}
+}
+
+func TestVDiskFindingsAreAdviceOnly(t *testing.T) {
+	c := &Context{Ctx: context.Background(), VDisks: func(context.Context) ([]vdisk.Disk, error) {
+		return []vdisk.Disk{
+			{Name: "Ubuntu", Kind: "wsl", Path: `C:\wsl\ext4.vhdx`, Size: 40 << 30, Used: 10 << 30},
+			{Name: "Docker Desktop data", Kind: "docker", Path: `C:\d\docker_data.vhdx`, Size: 20 << 30, Used: -1},
+			{Name: "docker-desktop", Kind: "docker", Path: `C:\d\main.vhdx`, Size: 200 << 20, Used: -1},
+		}, nil
+	}}
+	fs, err := findVDisks(c)
+	if err != nil || len(fs) != 2 {
+		t.Fatalf("findings %+v err %v (small disks should be hidden)", fs, err)
+	}
+	for _, f := range fs {
+		if f.Advice == "" || f.Actionable() {
+			t.Fatalf("virtual disks must only be advice, never a plan action: %+v", f)
+		}
+	}
+	if !strings.Contains(fs[0].Name, "30.0 GB reclaimable") {
+		t.Fatalf("known usage should show the estimate: %q", fs[0].Name)
+	}
+	if !KnownCommand([]string{"wsl", "--shutdown"}) || KnownCommand([]string{"wsl", "--unregister", "Ubuntu"}) {
+		t.Fatal("only wsl --shutdown may run")
 	}
 }

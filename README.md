@@ -36,12 +36,19 @@ Reclaimable: 88.8 GB  (package-cache 71.6 GB · temp 14.1 GB · system 4.3 GB ·
 - **See where the space went.** `volumes` lists your drives with a fill-up forecast.
   `scan` shows a folder tree, `top` the largest files, `types` usage by file type,
   and `stale` the big files nobody has touched in months.
+- **See what grew.** Every scan keeps a small record of folder sizes, so
+  `grew` answers "my disk was fine last week, where did 40 GB go?" by listing
+  the folders that grew or shrank since the previous scan or since `--since 7d`.
 - **Find junk.** Two dozen detectors cover temp files, the OS trash, browser
   caches, package managers (npm, yarn, pnpm, pip, uv, Go, Cargo, Gradle, Maven,
   NuGet, Composer, Bun, Homebrew, Conda), Docker, Hugging Face and other ML caches,
   Xcode, GPU shader caches, crash dumps and old installers in Downloads. With
   `--root`, they also find `node_modules`, `target/`, `.venv` and other build
   output in your project folders.
+- **Shrink WSL and Docker disks (Windows).** WSL distributions and Docker Desktop
+  keep Linux files in `.vhdx` images that grow but never shrink. `vdisks` finds
+  them and shows how to compact them; from an Administrator terminal,
+  `vdisks compact` does it for you after you approve.
 - **Find duplicates.** `dupes` groups files by size, then by a partial hash, then
   by a full SHA-256, so no two files are called duplicates unless their bytes
   match. Hard links aren't counted twice.
@@ -57,9 +64,26 @@ Reclaimable: 88.8 GB  (package-cache 71.6 GB · temp 14.1 GB · system 4.3 GB ·
 
 ## Install
 
-Download a binary for your platform from
-[Releases](https://github.com/bogware/disk-space-cowboy/releases) and put it on your
-`PATH`. To build from source with Go installed:
+**macOS** (Homebrew):
+
+```sh
+brew install --cask bogware/tap/dscowboy
+```
+
+**Windows** (Scoop):
+
+```powershell
+scoop bucket add bogware https://github.com/bogware/scoop-bucket
+scoop install bogware/dscowboy
+```
+
+**Any platform:** download an archive from
+[Releases](https://github.com/bogware/disk-space-cowboy/releases), check it against
+`checksums.txt`, and put `dscowboy` on your `PATH`. On macOS, a binary downloaded
+with a browser is quarantined because it isn't notarized; clear that with
+`xattr -d com.apple.quarantine dscowboy` (Homebrew does this for you).
+
+**From source**, with Go installed:
 
 ```sh
 go install github.com/bogware/disk-space-cowboy/cmd/dscowboy@latest
@@ -75,6 +99,7 @@ dscowboy clean                 # review and run a plan for the safe findings
 dscowboy dupes ~/Pictures      # find duplicate files
 dscowboy dupes ~/Pictures --plan --keep oldest
 dscowboy scan ~ --depth 3      # what's taking the space
+dscowboy grew ~ --since 7d     # what grew this week
 dscowboy top ~ -n 30 --min-size 500MB
 dscowboy stale ~ --days 365
 dscowboy health                # disk health
@@ -89,12 +114,14 @@ Run `dscowboy <command> --help` for every option.
 | Group | Command | What it does |
 |---|---|---|
 | Find | `volumes` | Volumes, usage and a fill-up forecast (built from history over time). |
-| | `scan [path]` | Folder tree by size (`--depth`, `--top`). |
+| | `scan [path]` | Folder tree by size (`--depth`, `--top`, `--diff`). |
+| | `grew [path]` | What grew or shrank since an earlier scan (`--since 7d`, `--min`). |
 | | `top [path]` | Largest files (`-n`, `--min-size`). |
 | | `types [path]` | Usage by category and extension. |
 | | `stale [path]` | Big files not modified in N days (`--days`, `--min-size`). |
 | | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--list`). |
 | | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`). |
+| | `vdisks [compact]` | WSL and Docker Desktop virtual disks, and compacting them (Windows). |
 | | `health` | SMART status, temperature, wear and errors. |
 | Fix | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--trash`, `--dry-run`). |
 | | `trash <path...>` | Move files to the OS trash after approval (`--permanent`). |
@@ -103,7 +130,7 @@ Run `dscowboy <command> --help` for every option.
 | | `history` | Everything dscowboy has changed. |
 | AI | `chat` | Interactive chat (`--provider`, `--model`, `--resume`, `--sessions`). |
 | | `ask "<question>"` | One-off question; Doc uses the same tools (`--show-prompt`). |
-| | `--explain` | On `scan`, `top`, `types`, `stale`, `junk`, `dupes`, `health`: adds commentary on the results. |
+| | `--explain` | On `scan`, `grew`, `top`, `types`, `stale`, `junk`, `dupes`, `health`: adds commentary on the results. |
 | Setup | `config show\|path\|set\|init` | Settings. |
 | | `protect [on\|off <set>]` | What dscowboy never touches, such as Claude Code sessions. |
 | | `auth set\|remove\|status` | Store API keys in the OS keychain. |

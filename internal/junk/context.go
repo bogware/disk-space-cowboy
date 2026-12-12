@@ -9,18 +9,26 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
 // DefaultContext returns a context wired to the real OS.
 func DefaultContext(ctx context.Context) *Context {
 	home, _ := os.UserHomeDir()
-	return &Context{
+	c := &Context{
 		Ctx:      ctx,
 		Home:     home,
 		LookPath: exec.LookPath,
 		Output:   runOutput,
 		Getenv:   os.Getenv,
 	}
+	if vdisk.Supported {
+		c.VDisks = func(ctx context.Context) ([]vdisk.Disk, error) {
+			return vdisk.Find(ctx, vdisk.DefaultEnv(c.localAppData()))
+		}
+	}
+	return c
 }
 
 func runOutput(ctx context.Context, name string, args ...string) (string, error) {

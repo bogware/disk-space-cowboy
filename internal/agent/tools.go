@@ -205,6 +205,45 @@ func (a *Agent) tools() []tool {
 			},
 		},
 		{
+			spec: llm.ToolSpec{Name: "what_grew", Description: "Show which folders under a directory grew or shrank since an earlier scan (every scan is recorded; kept 90 days). Use it when the user asks why space is disappearing or what changed.",
+				Schema: obj(map[string]any{"path": str(pathDesc), "since": str("Compare with the newest scan at least this old, e.g. 24h, 7d, 2w (default: the previous scan)"),
+					"fresh": boolean("Rescan now instead of using a scan from the last few minutes")}, "path")},
+			run: func(ctx context.Context, a *Agent, raw json.RawMessage) (any, error) {
+				args, err := decode[struct {
+					Path  string `json:"path"`
+					Since string `json:"since"`
+					Fresh bool   `json:"fresh"`
+				}](raw)
+				if err != nil {
+					return nil, err
+				}
+				age, err := ui.ParseAge(args.Since)
+				if err != nil {
+					return nil, err
+				}
+				res, err := a.scan(ctx, args.Path, args.Fresh)
+				if err != nil {
+					return nil, err
+				}
+				cutoff := res.ScannedAt
+				if age > 0 {
+					cutoff = time.Now().Add(-age)
+				}
+				var snaps *scan.Snapshots
+				if a.Deps.ScanCache != nil {
+					snaps = a.Deps.ScanCache.Snapshots
+				}
+				base, err := snaps.Baseline(a.scanOptions(res.Root), res.Root, res.ScannedAt, cutoff)
+				if err != nil {
+					return nil, err
+				}
+				if base == nil {
+					return map[string]any{"root": res.Root, "result": "no earlier scan of this folder to compare with; this scan is now recorded for next time"}, nil
+				}
+				return growthView(scan.Compare(base, scan.FromResult(res), 0, 15)), nil
+			},
+		},
+		{
 			spec: llm.ToolSpec{Name: "largest_files", Description: "List the largest files under a directory.",
 				Schema: obj(map[string]any{"path": str(pathDesc), "count": integer("How many (default 20, max 100)")}, "path")},
 			run: func(ctx context.Context, a *Agent, raw json.RawMessage) (any, error) {
@@ -564,8 +603,56 @@ func (a *Agent) scan(ctx context.Context, path string, fresh bool) (*scan.Result
 	if err != nil {
 		return nil, err
 	}
-	res, _, err := scan.RunCached(ctx, a.Deps.ScanCache, scan.Options{Root: p, OneFileSystem: true, Exclude: a.Deps.Exclude}, fresh)
+	opts := a.scanOptions(p)
+	res, _, err := scan.RunCached(ctx, a.Deps.ScanCache, opts, fresh)
 	return res, err
+}
+
+func (a *Agent) scanOptions(root string) scan.Options {
+	return scan.Options{Root: root, OneFileSystem: true, Exclude: a.Deps.Exclude}
+}
+
+type changeView struct {
+	Path   string `json:"path"`
+	Change string `json:"change"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+func growthView(d *scan.Diff) map[string]any {
+	conv := func(list []scan.Change) []changeView {
+		out := make([]changeView, 0, len(list))
+		for _, c := range list {
+			v := changeView{Path: c.Path, Change: fmt.Sprintf("%+d bytes (%s)", c.Delta, ui.Bytes(abs64(c.Delta)))}
+			switch {
+			case c.New:
+				v.Note = "new folder"
+			case c.Gone:
+				v.Note = "folder no longer exists"
+			case c.Rest:
+				v.Note = "files and small folders directly inside"
+			case c.WasSmall:
+				v.Note, v.After = "was under 1 MB before", ui.Bytes(c.After)
+			case c.NowSmall:
+				v.Note, v.Before = "is under 1 MB now", ui.Bytes(c.Before)
+			default:
+				v.Before, v.After = ui.Bytes(c.Before), ui.Bytes(c.After)
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+	return map[string]any{"root": d.Root, "since": d.Since.Format(time.RFC3339), "before": ui.Bytes(d.Before), "after": ui.Bytes(d.After),
+		"net": fmt.Sprintf("%+d bytes", d.Delta), "grew_total": ui.Bytes(d.Grown), "shrank_total": ui.Bytes(d.Shrunk),
+		"smallest_change_listed": ui.Bytes(d.Min), "grew": conv(d.Grew), "shrank": conv(d.Shrank), "some_items_unreadable": d.Unreadable}
+}
+
+func abs64(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func clamp(v, lo, hi, def int) int {

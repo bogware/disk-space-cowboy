@@ -380,9 +380,49 @@ func TestValidateRejectsTamperedPlans(t *testing.T) {
 		{Actions: []Action{{ID: 1, Kind: "format-disk"}}},
 		{Actions: []Action{{ID: 1, Kind: KindDelete, Path: "relative\\path"}}},
 		{Actions: []Action{{ID: 1, Kind: KindEmptyTrash}, {ID: 1, Kind: KindEmptyTrash}}},
+		{Actions: []Action{{ID: 1, Kind: KindCompact, Path: "ext4.vhdx"}}},
+		{Actions: []Action{{ID: 1, Kind: KindCompact, Path: filepath.Join(os.TempDir(), "important.docx")}}},
 	} {
 		if err := p.Validate(); err == nil {
 			t.Errorf("Validate accepted %+v", p.Actions)
 		}
+	}
+}
+
+func TestCompactAction(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "ext4.vhdx")
+	if err := os.WriteFile(disk, make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := New("compact", "test")
+	p.AddCompact(disk, 0, "test")
+	p.AddCompact(filepath.Join(t.TempDir(), "missing.vhdx"), 0, "test")
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	e, _ := newTestExecutor(t)
+	rep := e.Apply(context.Background(), p, []int{1, 2}, nil)
+	if rep.Results[0].OK || !rep.Results[0].Skipped {
+		t.Fatalf("without a compactor the action must be skipped: %+v", rep.Results[0])
+	}
+
+	p2 := New("compact", "test")
+	p2.AddCompact(disk, 0, "test")
+	p2.AddCompact(filepath.Join(t.TempDir(), "missing.vhdx"), 0, "test")
+	var got []string
+	e.Compact = func(_ context.Context, path string) (int64, error) {
+		got = append(got, path)
+		return 1200, nil
+	}
+	rep = e.Apply(context.Background(), p2, []int{1, 2}, nil)
+	if !rep.Results[0].OK || rep.Results[0].Freed != 3800 {
+		t.Fatalf("compact result: %+v", rep.Results[0])
+	}
+	if !rep.Results[1].Skipped || len(got) != 1 {
+		t.Fatalf("a missing disk must be skipped without calling the compactor: %+v, calls %v", rep.Results[1], got)
+	}
+	if KindCompact.Reversible() {
+		t.Fatal("compacting cannot be undone by dscowboy")
 	}
 }

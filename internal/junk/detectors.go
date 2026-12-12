@@ -3,6 +3,7 @@ package junk
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/trash"
+	"github.com/bogware/disk-space-cowboy/internal/ui"
 )
 
 const day = 24 * time.Hour
@@ -28,7 +30,10 @@ var (
 	cmdSimctlDelete    = []string{"xcrun", "simctl", "delete", "unavailable"}
 	cmdDockerPrune     = []string{"docker", "system", "prune", "--force"}
 	cmdCondaClean      = []string{"conda", "clean", "--all", "--yes"}
-	knownCommands      = [][]string{cmdGoCleanCache, cmdGoCleanModcache, cmdBrewCleanup, cmdSimctlDelete, cmdDockerPrune, cmdCondaClean}
+	// CmdWSLShutdown stops WSL so its virtual disks can be compacted.
+	CmdWSLShutdown = []string{"wsl", "--shutdown"}
+	knownCommands  = [][]string{cmdGoCleanCache, cmdGoCleanModcache, cmdBrewCleanup, cmdSimctlDelete, cmdDockerPrune,
+		cmdCondaClean, CmdWSLShutdown}
 )
 
 // KnownCommand reports whether argv is exactly one of the built-in commands.
@@ -293,6 +298,11 @@ var registry = []Detector{
 		Find:        findDocker,
 	},
 	{
+		ID: "wsl-disks", Name: "WSL & Docker virtual disks", Category: "containers", OS: []string{"windows"},
+		Description: "WSL and Docker Desktop disk files that grew and never shrank. Compacting needs Administrator; see `dscowboy vdisks`.",
+		Find:        findVDisks,
+	},
+	{
 		ID: "dev-artifacts", Name: "Dev build artifacts", Category: "dev", NeedsRoots: true,
 		Description: "node_modules, Rust target/, Python caches, .NET bin/obj, virtualenvs and more under the given roots.",
 		Find:        findDevArtifacts,
@@ -494,4 +504,32 @@ func findOldDownloads(c *Context) ([]Finding, error) {
 			Kind: plan.KindTrash, Size: info.Size(), Safety: Review, Note: note})
 	}
 	return out, nil
+}
+
+// vdiskMinSize hides small virtual disks (Docker's own system disk, fresh distros).
+const vdiskMinSize = 1 << 30
+
+func findVDisks(c *Context) ([]Finding, error) {
+	if c.VDisks == nil {
+		return nil, nil
+	}
+	disks, err := c.VDisks(c.Ctx)
+	var out []Finding
+	for _, d := range disks {
+		if d.Size < vdiskMinSize {
+			continue
+		}
+		name := "WSL disk: " + d.Name
+		if d.Kind == "docker" {
+			name = d.Name + " disk"
+		}
+		note := "how much is reclaimable is unknown until compacted"
+		if r := d.Reclaimable(); r > 0 {
+			name += fmt.Sprintf(" (~%s reclaimable)", ui.Bytes(r))
+			note = ""
+		}
+		out = append(out, Finding{Name: name, Path: d.Path, Size: d.Size, Safety: Review, Note: note,
+			Advice: "dscowboy vdisks compact (in an Administrator terminal)"})
+	}
+	return out, err
 }

@@ -149,8 +149,8 @@ sawbones of storage.`,
 			root.AddCommand(c)
 		}
 	}
-	add("analyze", newVolumesCmd(app), newScanCmd(app), newTopCmd(app), newTypesCmd(app), newStaleCmd(app),
-		newJunkCmd(app), newDupesCmd(app), newHealthCmd(app))
+	add("analyze", newVolumesCmd(app), newScanCmd(app), newGrewCmd(app), newTopCmd(app), newTypesCmd(app), newStaleCmd(app),
+		newJunkCmd(app), newDupesCmd(app), newVDisksCmd(app), newHealthCmd(app))
 	add("fix", newCleanCmd(app), newTrashCmd(app), newPlanCmd(app), newUndoCmd(app), newHistoryCmd(app))
 	add("ai", newChatCmd(app), newAskCmd(app))
 	add("setup", newConfigCmd(app), newProtectCmd(app), newAuthCmd(app), newProvidersCmd(app), newVersionCmd(app))

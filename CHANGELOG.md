@@ -18,6 +18,14 @@ All notable changes are documented here. This project follows
   `dscowboy protect on|off <set>`, `protect.<set>` in the config, or `--include <set>`
   for one run. Cleanups clear around protected items instead of refusing.
 - `claude-sessions` junk detector (offered only when that protection is off).
+- `grew` and `scan --diff`: every scan keeps a compact record of folder sizes
+  (90 days), so you can see what grew or shrank since the previous scan or
+  `--since 7d`. The AI gets a matching `what_grew` tool.
+- `vdisks` (Windows): finds WSL and Docker Desktop virtual disks and shows how
+  to compact them; `vdisks compact`, run from an Administrator terminal, shuts
+  down WSL and compacts them with diskpart after you approve. A `wsl-disks`
+  junk detector points at large ones.
+- Install with Homebrew (`brew install --cask bogware/tap/dscowboy`) or Scoop.
 
 ### Safety
 - The guard checks every spelling of a path: junctions, symlinked parents,

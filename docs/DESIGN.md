@@ -62,6 +62,7 @@ All mutations follow **Plan → Approve → Execute → Journal**.
 | `clear` | Delete a cache or temp directory's *contents* (optionally only entries older than N days), keeping the directory itself. A folder counts as old only if nothing inside it is newer; sockets, pipes, links, other users' files and files in use are skipped. | No |
 | `command` | Run a fixed, built-in cleanup command (e.g. `docker system prune -f`, `go clean -cache`). Argv comes from compiled-in detectors only — never from model output. | No |
 | `empty-trash` | Empty the OS trash (per volume on Windows). | No |
+| `compact-vdisk` | Compact a WSL or Docker Desktop `.vhdx` with `diskpart` (attach read-only, compact, detach). Windows only, needs an Administrator terminal, refused while the disk is in use; the disk is always detached afterwards. Nothing inside the disk changes. | Not needed |
 
 ### Protected paths
 
@@ -97,8 +98,11 @@ removing a link removes only the link.
 ### Privileges
 
 dscowboy never self-elevates. When something needs admin/root (SMART data,
-system caches), it reports what was skipped and prints the exact command to
-run elevated.
+system caches, compacting virtual disks), it reports what was skipped and
+prints the exact command to run elevated. `vdisks compact` checks whether it
+is already running from an Administrator terminal and only then offers the
+plan; a flag can't grant rights, and relaunching through UAC would move the
+approval prompt into another window.
 
 ## 3. Capabilities (v1)
 
@@ -109,6 +113,18 @@ run elevated.
 - `stale` — big files untouched for N days.
 - Scan results are cached (`scan.cache_ttl`, `--fresh` to bypass), so repeat
   queries and chat tool calls are instant on big drives.
+- `grew` (and `scan --diff`, and the agent's `what_grew` tool) — every scan
+  that actually runs saves a snapshot: the folder tree pruned to folders of
+  1 MiB or more, at most 64 per parent and 12 levels deep, gzipped in the state
+  dir. Snapshots are kept per root and per scan options (excludes and
+  file-system crossing change sizes, so only like is compared with like): all
+  from the last two days (up to 24), then one per day, for 90 days. A
+  snapshot of a parent folder serves its subfolders. The diff counts growth
+  and shrinking separately so one doesn't hide the other, reports new folders
+  whole, descends into a folder only while a child explains the change, and
+  lists the remainder as "files and small folders directly inside". A folder
+  missing from the earlier snapshot under a pruned parent is shown as grown
+  from under 1 MB, not as new.
 
 ### Cleanup & dedupe — the heart of the product
 - `junk` — run detectors and report reclaimable space by category:
@@ -122,6 +138,12 @@ run elevated.
   SHA-256; hard links are not duplicates. `--plan` proposes trashing all but
   one copy per group, keeping per `--keep oldest|newest|shortest|path:<dir>`.
 - `trash <paths…>` — generic HITL removal.
+- `vdisks` (Windows) — finds WSL distributions (from the `Lxss` registry key)
+  and Docker Desktop disks, measures what running distributions use with `df`
+  (stopped ones are never started just to measure), and prints the manual
+  steps. `vdisks compact` plans `wsl --shutdown` plus one `compact-vdisk`
+  action per disk. The `wsl-disks` junk detector reports disks over 1 GB as
+  advice only.
 - `undo`, `history`, `plan list|show|apply|rm`.
 
 ### Disk health
@@ -143,11 +165,12 @@ internal/config         config file, paths (config/state/cache dirs)
 internal/secrets        env + OS keychain lookup
 internal/ui             styling, human sizes, bars, tables, persona lines
 internal/volumes        volume listing + usage history/forecast
-internal/scan           parallel walker, summary model, cache
+internal/scan           parallel walker, summary model, cache, snapshots and diff
 internal/junk           cleanup detectors (registry, per-OS)
 internal/dupes          duplicate finder
 internal/health         SMART / OS health probes
 internal/plan           Plan/Action model, store, validation, executor, journal, undo
+internal/vdisk          WSL / Docker Desktop virtual disk discovery and compaction (Windows)
 internal/trash          OS trash implementations (windows / darwin / xdg)
 internal/llm            provider-neutral chat types + adapters:
                           anthropic (1P + Bedrock Mantle), openai (Responses), ollama
@@ -216,7 +239,7 @@ never written to the config file or logs.
 | Purpose | Location |
 |---|---|
 | Config | `os.UserConfigDir()/dscowboy/config.yaml` (`DSCOWBOY_CONFIG` overrides) |
-| State: plans, journal, sessions, volume history | Windows `%LocalAppData%\dscowboy`, macOS `~/Library/Application Support/dscowboy`, Linux `$XDG_STATE_HOME/dscowboy` |
+| State: plans, journal, sessions, volume history, scan snapshots | Windows `%LocalAppData%\dscowboy`, macOS `~/Library/Application Support/dscowboy`, Linux `$XDG_STATE_HOME/dscowboy` |
 | Cache: scan cache | `os.UserCacheDir()/dscowboy` |
 
 ## 5. CLI conventions

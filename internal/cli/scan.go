@@ -44,19 +44,24 @@ func expandPath(p string) (string, error) {
 	return filepath.Abs(p)
 }
 
+// scanOptions builds the scan options for root from config and flags.
+func (app *App) scanOptions(root string, f *scanFlags) scan.Options {
+	return scan.Options{
+		Root:          root,
+		Exclude:       append(append([]string(nil), app.Cfg.Scan.Exclude...), f.exclude...),
+		OneFileSystem: app.Cfg.OneFileSystem() && !f.allFS,
+		Workers:       app.Cfg.Scan.Workers,
+	}
+}
+
 func (app *App) runScan(ctx context.Context, root string, f *scanFlags, staleDays int, staleMin int64) (*scan.Result, bool, error) {
 	root, err := expandPath(root)
 	if err != nil {
 		return nil, false, err
 	}
 	prog := &scan.Progress{}
-	opts := scan.Options{
-		Root:          root,
-		Exclude:       append(append([]string(nil), app.Cfg.Scan.Exclude...), f.exclude...),
-		OneFileSystem: app.Cfg.OneFileSystem() && !f.allFS,
-		Workers:       app.Cfg.Scan.Workers,
-		Progress:      prog,
-	}
+	opts := app.scanOptions(root, f)
+	opts.Progress = prog
 	if staleDays > 0 {
 		opts.StaleAfter = time.Duration(staleDays) * 24 * time.Hour
 	} else if app.Cfg.StaleDays > 0 {
@@ -95,6 +100,7 @@ func newScanCmd(app *App) *cobra.Command {
 		f     scanFlags
 		depth int
 		top   int
+		diff  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
@@ -105,12 +111,32 @@ func newScanCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var d *scan.Diff
+			if diff {
+				if d, _, err = app.growth(res, &f, 0, 0, 5); err != nil {
+					return err
+				}
+			}
 			if app.JSON {
+				if diff {
+					return app.printJSON(struct {
+						*scan.Result
+						Diff *scan.Diff `json:"diff"`
+					}{pruneTree(res, depth, top), d})
+				}
 				return app.printJSON(pruneTree(res, depth, top))
 			}
 			app.say(ui.Flavor(app.Persona, "scan-done"))
 			renderTree(app, res.Tree, res.Root, depth, top)
 			app.scanFooter(res, cached)
+			if diff {
+				fmt.Fprintln(app.Out)
+				if d == nil {
+					fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, noBaselineMsg(res.Root)))
+				} else {
+					renderDiff(app, d, 5, "")
+				}
+			}
 			if f.explain {
 				return app.explain(cmd.Context(), "directory scan of "+res.Root, scanSummary(res, depth, top))
 			}
@@ -118,6 +144,7 @@ func newScanCmd(app *App) *cobra.Command {
 		},
 	}
 	f.register(cmd)
+	cmd.Flags().BoolVar(&diff, "diff", false, "also show what grew or shrank since the previous scan (see `dscowboy grew`)")
 	cmd.Flags().IntVarP(&depth, "depth", "d", 2, "tree depth to show")
 	cmd.Flags().IntVarP(&top, "top", "n", 12, "children to show per folder")
 	return cmd

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
 // Safety tiers.
@@ -70,6 +71,8 @@ type Context struct {
 	// as `go env GOCACHE`. Replaceable in tests.
 	Output func(ctx context.Context, name string, args ...string) (string, error)
 	Getenv func(string) string
+	// VDisks lists WSL and Docker Desktop virtual disks (Windows); nil finds none.
+	VDisks func(ctx context.Context) ([]vdisk.Disk, error)
 }
 
 // Options selects detectors.

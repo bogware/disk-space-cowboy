@@ -23,6 +23,9 @@ const (
 	KindCommand    Kind = "command"     // run a built-in cleanup command
 	KindEmptyTrash Kind = "empty-trash" // permanently empty the OS trash
 	KindClear      Kind = "clear"       // delete a directory's contents, keep the directory
+	// KindCompact compacts a WSL or Docker Desktop virtual disk so Windows
+	// gets back space the Linux side already freed. Nothing inside changes.
+	KindCompact Kind = "compact-vdisk"
 )
 
 // Reversible reports whether the kind can be undone by dscowboy.
@@ -62,6 +65,8 @@ func (a Action) Describe() string {
 		return fmt.Sprintf("run %q", joinArgs(a.Command))
 	case KindEmptyTrash:
 		return "empty the trash"
+	case KindCompact:
+		return "compact " + a.Path
 	case KindClear:
 		if a.OlderThan > 0 {
 			return fmt.Sprintf("%s%c* (older than %s)", a.Path, filepath.Separator, roundDur(a.OlderThan))
@@ -315,6 +320,20 @@ func (p *Plan) AddCommand(argv []string, size int64, reason, category string) *A
 		Size:     size,
 		Reason:   reason,
 		Category: category,
+	})
+	return &p.Actions[len(p.Actions)-1]
+}
+
+// AddCompact appends an action that compacts the virtual disk at path.
+// size is the expected gain, or 0 when unknown.
+func (p *Plan) AddCompact(path string, size int64, reason string) *Action {
+	p.Actions = append(p.Actions, Action{
+		ID:       len(p.Actions) + 1,
+		Kind:     KindCompact,
+		Path:     path,
+		Size:     size,
+		Reason:   reason,
+		Category: "containers",
 	})
 	return &p.Actions[len(p.Actions)-1]
 }
