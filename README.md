@@ -1,6 +1,7 @@
 # Disk Space Cowboy
 
 [![CI](https://github.com/bogware/disk-space-cowboy/actions/workflows/ci.yml/badge.svg)](https://github.com/bogware/disk-space-cowboy/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bogware/disk-space-cowboy)](https://github.com/bogware/disk-space-cowboy/releases/latest)
 [![Go Reference](https://pkg.go.dev/badge/github.com/bogware/disk-space-cowboy.svg)](https://pkg.go.dev/github.com/bogware/disk-space-cowboy)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
