@@ -85,3 +85,33 @@ func TestGuardWindowsAliases(t *testing.T) {
 		}
 	}
 }
+
+// A protection registered through an aliased parent (macOS /var -> /private/var,
+// a Windows 8.3 TEMP) for a folder that doesn't exist yet must still keep a
+// clear of the canonical folder away from it.
+func TestProtectionRegisteredThroughAlias(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	link(t, real, alias)
+
+	g := NewGuard()
+	g.ProtectNamed(filepath.Join(alias, "claude"), "Claude Code scratchpad")
+	// Created only after the guard was built.
+	pad := filepath.Join(real, "claude")
+	if err := os.MkdirAll(pad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !g.Covered(Canonical(pad)) {
+		t.Error("canonical spelling of a protected folder not covered")
+	}
+	if !g.Shelters(Canonical(real)) {
+		t.Error("canonical parent does not shelter the protected folder")
+	}
+	if len(g.KeptWithin(Canonical(real))) != 1 {
+		t.Errorf("KeptWithin = %v", g.KeptWithin(Canonical(real)))
+	}
+}

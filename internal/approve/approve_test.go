@@ -51,3 +51,22 @@ func TestAskAllAndSelect(t *testing.T) {
 		t.Fatalf("unconfirmed select = %v", ids)
 	}
 }
+
+func TestRenderShowsShortenedRowsInFullAndSanitizes(t *testing.T) {
+	p := plan.New("evil\x1b[2Jtitle", "agent")
+	longWhy := "[review] node_modules — restore with npm install; project in active use"
+	p.AddCommand([]string{"echo", strings.Repeat("x", 90)}, 1, longWhy, "x")
+	p.AddCommand([]string{"echo"}, 1, "bidi \u202egnp.exe", "x")
+	var out bytes.Buffer
+	Render(&out, p)
+	s := out.String()
+	if strings.Contains(s, "\x1b[2J") || strings.Contains(s, "\u202e") {
+		t.Fatalf("control or bidi characters reached the terminal:\n%q", s)
+	}
+	if !strings.Contains(s, "project in active use") || !strings.Contains(s, strings.Repeat("x", 90)) {
+		t.Fatalf("shortened row not printed in full:\n%s", s)
+	}
+	if !strings.Contains(s, "written by the AI") {
+		t.Fatal("agent plan not labelled")
+	}
+}

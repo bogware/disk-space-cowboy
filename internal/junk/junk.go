@@ -260,6 +260,9 @@ func AddToPlan(p *plan.Plan, g *plan.Guard, findings []Finding, useTrash bool) [
 		if f.Note != "" {
 			reason += " — " + f.Note
 		}
+		if f.Safety == Review {
+			reason = "[review] " + reason
+		}
 		var err error
 		switch f.Kind {
 		case plan.KindCommand:

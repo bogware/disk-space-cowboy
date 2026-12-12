@@ -108,7 +108,7 @@ func TestApplyAndUndo(t *testing.T) {
 	if rep.OK != 2 || rep.Skipped != 1 {
 		t.Fatalf("report = %+v", rep)
 	}
-	if len(*trashed) != 1 || (*trashed)[0] != f1 {
+	if len(*trashed) != 1 || !samePath((*trashed)[0], Canonical(f1)) {
 		t.Fatalf("trashed = %v", *trashed)
 	}
 	if _, err := os.Stat(sub); !errors.Is(err, os.ErrNotExist) {

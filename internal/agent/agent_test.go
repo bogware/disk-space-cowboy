@@ -397,3 +397,22 @@ func TestOldToolResultsAreTrimmed(t *testing.T) {
 		t.Error("recent tool results were trimmed")
 	}
 }
+
+func TestDecodeCoercesQuotedNumbers(t *testing.T) {
+	type args struct {
+		Path  string `json:"path"`
+		Count int    `json:"count"`
+		All   bool   `json:"all"`
+		Note  string `json:"note"`
+	}
+	v, err := decode[args](json.RawMessage(`{"path":"/x","count":"20","all":"true","note":null}`))
+	if err != nil || v.Count != 20 || !v.All || v.Path != "/x" {
+		t.Fatalf("got %+v, %v", v, err)
+	}
+	if _, err := decode[args](json.RawMessage(`{"count":"lots"}`)); err == nil {
+		t.Fatal("non-numeric count accepted")
+	}
+	if _, err := decode[args](json.RawMessage(`{"bogus":1}`)); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+}

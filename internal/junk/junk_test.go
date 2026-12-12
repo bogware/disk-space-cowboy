@@ -138,3 +138,25 @@ func TestGuardTrimsClearFinding(t *testing.T) {
 		t.Fatalf("trimmed = %d %q", f.Size, f.Note)
 	}
 }
+
+func TestDockerSkipsUnresponsiveEngine(t *testing.T) {
+	c := DefaultContext(context.Background())
+	c.LookPath = func(string) (string, error) { return "docker", nil }
+	var calls []string
+	c.Output = func(ctx context.Context, name string, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "version" {
+			<-ctx.Done() // engine never answers
+			return "", ctx.Err()
+		}
+		return `{"Type":"Images","Reclaimable":"1GB (50%)"}`, nil
+	}
+	start := time.Now()
+	fs, err := findDocker(c)
+	if err != nil || len(fs) != 0 {
+		t.Fatalf("findings %v err %v", fs, err)
+	}
+	if time.Since(start) > dockerProbeTimeout+2*time.Second || len(calls) != 1 {
+		t.Fatalf("waited %v, calls %v", time.Since(start), calls)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bogware/disk-space-cowboy/internal/approve"
+	"github.com/bogware/disk-space-cowboy/internal/junk"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
 )
@@ -108,6 +109,12 @@ func newPlanCmd(app *App) *cobra.Command {
 			if age := time.Since(p.CreatedAt); age > maxPlanAge {
 				return fmt.Errorf("plan %s is %s old and the disk has likely changed; run the command again for a fresh plan",
 					p.ID, ui.Age(age))
+			}
+			for _, a := range p.Actions {
+				if a.Kind == plan.KindCommand && !junk.KnownCommand(a.Command) {
+					return fmt.Errorf("plan %s contains a command dscowboy never writes (action %d: %s); the file was edited, so it won't be run",
+						p.ID, a.ID, ui.Sanitize(strings.Join(a.Command, " ")))
+				}
 			}
 			if !app.Interactive() || app.JSON {
 				return &ExitError{Code: ExitDeclined, Err: ErrNotInteractive}

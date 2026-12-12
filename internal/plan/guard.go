@@ -79,11 +79,37 @@ func withResolved(paths []string) []string {
 		if p == "" {
 			continue
 		}
-		if r, err := realPath(p); err == nil && !samePath(r, p) {
+		if r := resolveLoose(p); !samePath(r, p) {
 			out = append(out, r)
 		}
 	}
 	return out
+}
+
+// resolveLoose resolves path through the OS like realPath, but also works for
+// paths that don't exist yet: the deepest existing ancestor is resolved and
+// the rest appended. A protection for a folder that appears later (such as a
+// scratchpad) must still match its canonical spelling.
+func resolveLoose(path string) string {
+	p := filepath.Clean(path)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	var rest []string
+	for cur := p; ; {
+		if r, err := realPath(cur); err == nil {
+			for i := len(rest) - 1; i >= 0; i-- {
+				r = filepath.Join(r, rest[i])
+			}
+			return r
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // Canonical returns path with its parent folders resolved by the OS
@@ -123,17 +149,21 @@ func aliases(path string) []string {
 }
 
 // ProtectTree adds a directory tree to the guard (e.g. dscowboy's own state dir).
-func (g *Guard) ProtectTree(dir string) { g.trees = append(g.trees, dir) }
+func (g *Guard) ProtectTree(dir string) {
+	g.trees = append(g.trees, withResolved([]string{filepath.Clean(dir)})...)
+}
 
 // ProtectNamed adds a file or directory tree with a human-readable label that
 // is shown when a cleanup keeps it.
 func (g *Guard) ProtectNamed(path, label string) {
-	p := filepath.Clean(path)
-	g.trees = append(g.trees, p)
+	forms := withResolved([]string{filepath.Clean(path)})
+	g.trees = append(g.trees, forms...)
 	if g.labels == nil {
 		g.labels = map[string]string{}
 	}
-	g.labels[p] = label
+	for _, p := range forms {
+		g.labels[p] = label
+	}
 }
 
 // Covered reports whether path is itself protected (equal to or inside a

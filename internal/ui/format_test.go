@@ -30,3 +30,20 @@ func TestTruncate(t *testing.T) {
 		t.Fatalf("len = %d (%q)", len([]rune(s)), s)
 	}
 }
+
+func TestSanitize(t *testing.T) {
+	cases := map[string]string{
+		"plain ünïcödé 📸":  "plain ünïcödé 📸",
+		"a\x1b[31mred":     `a\x1b[31mred`,
+		"line\nbreak\tok":  `line\x0abreak\x09ok`,
+		"del\x7f":          `del\x7f`,
+		"c1\u009b":         `c1\x9b`,
+		"rtl\u202eexe.txt": `rtl\u202eexe.txt`,
+		"isolate\u2066x":   `isolate\u2066x`,
+	}
+	for in, want := range cases {
+		if got := Sanitize(in); got != want {
+			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

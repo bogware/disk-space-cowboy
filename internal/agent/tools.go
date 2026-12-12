@@ -1,13 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,15 +53,84 @@ const pathDesc = "Absolute path, ~/relative path, or a path handle such as @p3 e
 
 func decode[T any](raw json.RawMessage) (T, error) {
 	var v T
-	if len(raw) == 0 {
+	if len(raw) == 0 || string(raw) == "null" {
 		raw = json.RawMessage(`{}`)
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("invalid arguments: %v", err)
+	err := strictDecode(raw, &v)
+	if err == nil {
+		return v, nil
 	}
-	return v, nil
+	// Smaller models often quote numbers and booleans ("count": "20") or
+	// send null for optional fields. Coerce those by the field's real type.
+	if fixed, ok := coerceArgs(raw, reflect.TypeOf(v)); ok {
+		var w T
+		if strictDecode(fixed, &w) == nil {
+			return w, nil
+		}
+	}
+	return v, fmt.Errorf("invalid arguments: %v", err)
+}
+
+func strictDecode(raw json.RawMessage, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+// coerceArgs rewrites string-typed numbers and booleans, and nulls, to match
+// the struct t's fields. It reports false when nothing could be changed.
+func coerceArgs(raw json.RawMessage, t reflect.Type) (json.RawMessage, bool) {
+	if t.Kind() != reflect.Struct {
+		return nil, false
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil, false
+	}
+	kinds := map[string]reflect.Kind{}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name := strings.Split(f.Tag.Get("json"), ",")[0]
+		if name == "" {
+			name = f.Name
+		}
+		kinds[name] = f.Type.Kind()
+	}
+	changed := false
+	for k, val := range m {
+		if val == nil {
+			delete(m, k)
+			changed = true
+			continue
+		}
+		str, isStr := val.(string)
+		if !isStr {
+			continue
+		}
+		str = strings.TrimSpace(str)
+		switch kinds[k] {
+		case reflect.Int, reflect.Int64, reflect.Int32:
+			if n, err := strconv.ParseFloat(str, 64); err == nil && n == float64(int64(n)) {
+				m[k] = int64(n)
+				changed = true
+			}
+		case reflect.Float64, reflect.Float32:
+			if n, err := strconv.ParseFloat(str, 64); err == nil {
+				m[k] = n
+				changed = true
+			}
+		case reflect.Bool:
+			if b, err := strconv.ParseBool(str); err == nil {
+				m[k] = b
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(m)
+	return out, err == nil
 }
 
 func (a *Agent) resolvePath(p string) (string, error) {

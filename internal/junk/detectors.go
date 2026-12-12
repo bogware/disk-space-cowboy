@@ -1,6 +1,7 @@
 package junk
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -406,9 +407,20 @@ func parseDockerSize(s string) int64 {
 	return int64(v * mult)
 }
 
+// dockerProbeTimeout bounds the "is the engine up?" check.
+const dockerProbeTimeout = 4 * time.Second
+
 func findDocker(c *Context) ([]Finding, error) {
 	if !c.has("docker") {
 		return nil, nil
+	}
+	// The Docker CLI blocks for a long time when Docker Desktop is installed
+	// but its engine isn't answering, so ask it briefly first.
+	probe, cancel := context.WithTimeout(c.Ctx, dockerProbeTimeout)
+	_, perr := c.Output(probe, "docker", "version", "--format", "{{.Server.Version}}")
+	cancel()
+	if perr != nil {
+		return nil, nil // engine not running or not answering
 	}
 	out, err := c.Output(c.Ctx, "docker", "system", "df", "--format", "{{json .}}")
 	if err != nil || out == "" {

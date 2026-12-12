@@ -93,6 +93,9 @@ func (s *StdinReader) read() (string, error) {
 // and printed in full below it, so nothing being changed is ever hidden.
 const itemWidth = 70
 
+// whyWidth is the widest WHY cell; longer reasons are printed in full below.
+const whyWidth = 56
+
 // Render prints a plan as a numbered table.
 func Render(w io.Writer, p *plan.Plan) {
 	fmt.Fprintf(w, "\n%s %s\n", ui.Paint(ui.S.Title, "Plan "+p.ID), ui.Paint(ui.S.Muted, "("+ui.Sanitize(p.Source)+")"))
@@ -125,19 +128,25 @@ func Render(w io.Writer, p *plan.Plan) {
 		}
 		item := ui.Sanitize(a.Describe())
 		cell := ui.Truncate(item, itemWidth)
-		if cell != item {
-			long = append(long, full{a.ID, item})
+		reason := ui.Sanitize(a.Reason)
+		why := ui.Clip(reason, whyWidth)
+		if cell != item || why != reason {
+			text := ui.Paint(ui.S.Path, item)
+			if why != reason {
+				text += "\n     " + ui.Paint(ui.S.Muted, "why: ") + reason
+			}
+			long = append(long, full{a.ID, text})
 		}
 		t.Rows = append(t.Rows, []string{
 			strconv.Itoa(a.ID), kind, ui.Bytes(a.Size),
-			ui.Paint(ui.S.Path, cell), ui.Clip(ui.Sanitize(a.Reason), 56),
+			ui.Paint(ui.S.Path, cell), why,
 		})
 	}
 	t.Render(w)
 	if len(long) > 0 {
-		fmt.Fprintln(w, ui.Paint(ui.S.Muted, "\nFull text of shortened items:"))
+		fmt.Fprintln(w, ui.Paint(ui.S.Muted, "\nFull text of shortened rows:"))
 		for _, l := range long {
-			fmt.Fprintf(w, "%3d  %s\n", l.id, ui.Paint(ui.S.Path, l.text))
+			fmt.Fprintf(w, "%3d  %s\n", l.id, l.text)
 		}
 	}
 	fmt.Fprintf(w, "\nTotal: %s across %d action(s).", ui.Paint(ui.S.Size, ui.Bytes(p.TotalSize())), len(p.Actions))
