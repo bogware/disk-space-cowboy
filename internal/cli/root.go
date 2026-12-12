@@ -30,6 +30,12 @@ func contextBackground() context.Context { return appCtx }
 func Execute() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	go func() {
+		// After the first Ctrl-C, restore the default so a second one quits
+		// even if some operation is slow to notice the cancellation.
+		<-ctx.Done()
+		stop()
+	}()
 	return run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 }
 

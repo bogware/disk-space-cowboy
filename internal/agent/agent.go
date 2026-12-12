@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/bogware/disk-space-cowboy/internal/config"
 	"github.com/bogware/disk-space-cowboy/internal/dupes"
 	"github.com/bogware/disk-space-cowboy/internal/junk"
 	"github.com/bogware/disk-space-cowboy/internal/llm"
@@ -45,6 +47,10 @@ type Agent struct {
 
 	History []llm.Message
 	Usage   llm.Usage
+	// HistoryProvider and HistoryPrivacy record where History was sent and
+	// the least strict privacy level it was sent under.
+	HistoryProvider string
+	HistoryPrivacy  string
 
 	// Callbacks for the UI (all optional).
 	OnText        func(string)
@@ -75,19 +81,51 @@ func (a *Agent) SetPersona(p ui.Persona) {
 	a.system = SystemPrompt(p, a.Redactor.Level)
 }
 
-// SetProvider switches models mid-conversation; history is kept.
-func (a *Agent) SetProvider(p llm.Provider, r *Redactor) {
+// SetProvider switches provider, model or privacy. History is kept only when
+// re-sending it would not widen exposure: same provider, and a privacy level
+// no stricter than the one it was sent under. Otherwise the conversation
+// starts over and SetProvider reports true.
+func (a *Agent) SetProvider(p llm.Provider, r *Redactor) (reset bool) {
+	level := a.Redactor.Level
+	if r != nil {
+		level = r.Level
+	}
+	if len(a.History) > 0 && !HistoryCompatible(a.HistoryProvider, a.HistoryPrivacy, p.Name(), level) {
+		a.Reset()
+		reset = true
+	}
 	a.Provider = p
 	if r != nil {
 		r.Restore(a.Redactor.Paths)
 		a.Redactor = r
 	}
 	a.system = SystemPrompt(a.Persona, a.Redactor.Level)
+	return reset
+}
+
+// HistoryCompatible reports whether a conversation sent to fromProvider at
+// fromPrivacy may be replayed to toProvider at toPrivacy.
+func HistoryCompatible(fromProvider, fromPrivacy, toProvider, toPrivacy string) bool {
+	if fromProvider == "" {
+		return true // unknown (older session): same as before
+	}
+	return fromProvider == toProvider && privacyRank(toPrivacy) <= privacyRank(fromPrivacy)
+}
+
+func privacyRank(level string) int {
+	switch level {
+	case config.PrivacyStrict:
+		return 2
+	case config.PrivacyStandard:
+		return 1
+	}
+	return 0
 }
 
 // Reset clears the conversation.
 func (a *Agent) Reset() {
 	a.History = nil
+	a.HistoryProvider, a.HistoryPrivacy = "", ""
 	a.lastJunk, a.lastDupes = nil, nil
 }
 
@@ -103,9 +141,15 @@ func (a *Agent) ToolSpecs() []llm.ToolSpec {
 // Send processes one user message, running tools until the model is done.
 // It returns the final assistant text.
 func (a *Agent) Send(ctx context.Context, userText string) (string, error) {
+	if len(a.History) == 0 || a.HistoryProvider == "" {
+		a.HistoryProvider, a.HistoryPrivacy = a.Provider.Name(), a.Redactor.Level
+	} else if privacyRank(a.Redactor.Level) < privacyRank(a.HistoryPrivacy) {
+		a.HistoryPrivacy = a.Redactor.Level
+	}
 	a.History = append(a.History, llm.UserText(a.Redactor.Text(userText)))
 	var final strings.Builder
 	for step := 0; step < a.MaxSteps; step++ {
+		trimOldToolResults(a.History, keepTurns)
 		req := llm.Request{System: a.system, Messages: a.History, Tools: a.ToolSpecs(), MaxTokens: a.MaxTokens}
 		a.LastRequest = &req
 		resp, err := a.Provider.Chat(ctx, req, a.OnText)
@@ -152,6 +196,43 @@ func (a *Agent) Send(ctx context.Context, userText string) (string, error) {
 
 const maxToolOutput = 60_000
 
+// keepTurns is how many recent user turns keep their tool results in full.
+// Older results are trimmed so a long chat doesn't outgrow the context window
+// (or re-bill large scan outputs on every turn).
+const keepTurns = 2
+
+const trimmedToolOutput = 1500
+
+// trimOldToolResults shortens tool results that belong to user turns older
+// than the last keep turns. Each result is trimmed once, so the history
+// prefix stays stable for prompt caching afterwards.
+func trimOldToolResults(h []llm.Message, keep int) {
+	turns := 0
+	cut := -1
+	for i := len(h) - 1; i >= 0; i-- {
+		if h[i].Role == llm.RoleUser && h[i].Text() != "" {
+			turns++
+			if turns == keep {
+				cut = i
+				break
+			}
+		}
+	}
+	for i := 0; i < cut; i++ {
+		for j := range h[i].Parts {
+			p := &h[i].Parts[j]
+			if p.Type != llm.PartToolResult || len(p.Text) <= trimmedToolOutput+200 {
+				continue
+			}
+			r := []rune(p.Text)
+			if len(r) <= trimmedToolOutput {
+				continue
+			}
+			p.Text = string(r[:trimmedToolOutput]) + "\n…(older tool result trimmed to save context; run the tool again if you need it)"
+		}
+	}
+}
+
 func (a *Agent) runTool(ctx context.Context, call llm.Part) (string, bool) {
 	var t *tool
 	for i := range a.toolset {
@@ -178,7 +259,13 @@ func (a *Agent) runTool(ctx context.Context, call llm.Part) (string, bool) {
 		return "could not encode result: " + err.Error(), true
 	}
 	if len(out) > maxToolOutput {
-		out = out[:maxToolOutput] + `…(truncated)`
+		// Cut on a rune boundary and say so plainly; the JSON is no longer
+		// complete, which the model is told.
+		cut := maxToolOutput
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = out[:cut] + "\n…(output truncated: the JSON above is incomplete; narrow the request for full results)"
 	}
 	_ = start
 	return out, false

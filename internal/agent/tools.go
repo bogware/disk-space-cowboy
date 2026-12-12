@@ -287,7 +287,7 @@ func (a *Agent) tools() []tool {
 						return nil, err
 					}
 				}
-				res, err := dupes.Find(ctx, dupes.Options{Roots: roots, MinSize: min})
+				res, err := dupes.Find(ctx, dupes.Options{Roots: roots, MinSize: min, Exclude: a.Deps.Exclude})
 				if err != nil {
 					return nil, err
 				}
@@ -341,12 +341,12 @@ func (a *Agent) tools() []tool {
 Items (each one of):
 - {"finding_id": "npm-cache#1"} from find_junk
 - {"duplicate_group": 3, "keep": "oldest|newest|shortest"} from find_duplicates (trashes every other copy)
-- {"path": "...", "action": "trash"|"delete"} for a specific file or folder. Prefer "trash" (reversible) for user files; "delete" only for regenerable caches/build output.`,
+- {"path": "..."} for a specific file or folder; it goes to the OS trash so the person can undo it. (To clear caches, use their finding_id instead.)`,
 				Schema: obj(map[string]any{
 					"title": str("Short plan title"),
 					"items": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
 						"finding_id": str("Junk finding id"), "duplicate_group": integer("Duplicate group number"),
-						"keep": str("Which duplicate copy to keep"), "path": str(pathDesc), "action": str("trash or delete"),
+						"keep": str("Which duplicate copy to keep"), "path": str(pathDesc), "action": str("ignored: path items always go to the trash"),
 						"reason": str("Why this item is safe to remove"),
 					}, "additionalProperties": false}},
 				}, "title", "items")},
@@ -412,9 +412,12 @@ func (a *Agent) proposePlan(ctx context.Context, raw json.RawMessage) (any, erro
 				problems = append(problems, err.Error())
 				continue
 			}
+			// Paths named by the model always go to the trash, so a mistaken or
+			// injected proposal can be undone. Permanent removal is left to
+			// detector findings and to the person (`dscowboy trash --permanent`).
 			kind := plan.KindTrash
 			if it.Action == "delete" {
-				kind = plan.KindDelete
+				problems = append(problems, a.Redactor.Path(path)+": will be moved to the trash, not deleted permanently")
 			}
 			reason := it.Reason
 			if reason == "" {

@@ -27,6 +27,11 @@ func runOutput(ctx context.Context, name string, args ...string) (string, error)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Run outside the current project so a go.mod there can't trigger a
+	// toolchain download, and don't let a lingering child hold us up.
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()

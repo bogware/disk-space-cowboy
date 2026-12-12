@@ -79,6 +79,11 @@ func (a *Anthropic) Chat(ctx context.Context, req Request, onText func(string)) 
 		MaxTokens: int64(req.MaxTokens),
 		Messages:  a.toParams(req.Messages),
 	}
+	if a.name == "anthropic" {
+		// Automatic caching of the conversation prefix, so each turn doesn't
+		// re-bill the whole history. (Bedrock gets the system breakpoint only.)
+		params.CacheControl = anthropic.NewCacheControlEphemeralParam()
+	}
 	if req.System != "" {
 		params.System = []anthropic.TextBlockParam{{
 			Text:         req.System,

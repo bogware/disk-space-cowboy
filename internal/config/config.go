@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -139,6 +140,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("providers.%s.privacy must be strict, standard or full", name)
 		}
 	}
+	for _, p := range c.ProtectedPaths {
+		p = strings.TrimSpace(p)
+		if p != "" && p != "~" && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, `~\`) && !filepath.IsAbs(p) {
+			return fmt.Errorf("protected_paths: %q must be absolute or start with ~", p)
+		}
+	}
 	for id := range c.Protect {
 		if LookupProtectSet(id) == nil {
 			return fmt.Errorf("unknown protect set %q (known: %s)", id, strings.Join(ProtectSetIDs(), ", "))
@@ -159,7 +166,7 @@ func (c *Config) Provider(name string) ProviderConfig {
 		p.Model = DefaultModels[name]
 	}
 	if p.Privacy == "" {
-		if name == ProviderOllama {
+		if name == ProviderOllama && OllamaIsLocal(p.BaseURL, p.Model) {
 			p.Privacy = PrivacyFull
 		} else {
 			p.Privacy = PrivacyStandard
@@ -169,6 +176,35 @@ func (c *Config) Provider(name string) ProviderConfig {
 		p.MaxTokens = 32000
 	}
 	return p
+}
+
+// OllamaIsLocal reports whether Ollama requests stay on this machine: the
+// host (base_url, else $OLLAMA_HOST, else localhost) is a loopback address
+// and the model is not one of Ollama's cloud-hosted models.
+func OllamaIsLocal(baseURL, model string) bool {
+	if strings.Contains(model, "cloud") {
+		return false
+	}
+	host := baseURL
+	if host == "" {
+		host = os.Getenv("OLLAMA_HOST")
+	}
+	if host == "" {
+		return true
+	}
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	host = strings.SplitN(host, "/", 2)[0]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" || host == "" || host == "0.0.0.0" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // ScanCacheTTL returns the scan cache TTL (default 15 minutes).

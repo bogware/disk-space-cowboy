@@ -51,8 +51,12 @@ func trash(path string) (Record, error) {
 		return Record{}, fmt.Errorf("%w: %s is on a network path", ErrUnsupported, path)
 	}
 	root, _ := windows.UTF16PtrFromString(vol + `\`)
-	if windows.GetDriveType(root) == windows.DRIVE_REMOTE {
+	switch windows.GetDriveType(root) {
+	case windows.DRIVE_REMOTE:
 		return Record{}, fmt.Errorf("%w: %s is on a network drive", ErrUnsupported, path)
+	case windows.DRIVE_REMOVABLE:
+		// Removable drives have no Recycle Bin: Windows would delete outright.
+		return Record{}, fmt.Errorf("%w: %s is on a removable drive, which has no Recycle Bin", ErrUnsupported, path)
 	}
 
 	from := utf16.Encode([]rune(path))
@@ -78,6 +82,8 @@ func trash(path string) (Record, error) {
 	rec := Record{Original: path, Method: "recycle-bin"}
 	if r, i, ok := findRecycled(vol, path, started); ok {
 		rec.TrashedPath, rec.MetaPath = r, i
+	} else {
+		rec.Unverified = true
 	}
 	return rec, nil
 }

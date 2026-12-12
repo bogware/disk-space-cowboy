@@ -4,9 +4,12 @@ package volumes
 
 import (
 	"context"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
 )
@@ -35,41 +38,73 @@ var pseudoFS = map[string]bool{
 	"nullfs": true, "fdescfs": true, "selinuxfs": true,
 }
 
-// List returns real, mounted volumes sorted by mountpoint.
+// usageTimeout bounds how long one mount may take to report its usage.
+const usageTimeout = 3 * time.Second
+
+// List returns real, mounted volumes sorted by mountpoint. Mounts that don't
+// answer within a few seconds (dead network drives) are left out.
 func List(ctx context.Context) ([]Volume, error) {
 	parts, err := disk.PartitionsWithContext(ctx, false)
 	if err != nil && len(parts) == 0 {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var out []Volume
+	var todo []disk.PartitionStat
 	for _, p := range parts {
-		if pseudoFS[strings.ToLower(p.Fstype)] || seen[p.Mountpoint] {
-			continue
-		}
-		if skipMount(p.Mountpoint) {
-			continue
-		}
-		u, err := disk.UsageWithContext(ctx, p.Mountpoint)
-		if err != nil || u.Total == 0 {
+		if pseudoFS[strings.ToLower(p.Fstype)] || seen[p.Mountpoint] || skipMount(p.Mountpoint) {
 			continue
 		}
 		seen[p.Mountpoint] = true
-		v := Volume{
-			Mountpoint: p.Mountpoint,
-			Device:     p.Device,
-			FSType:     p.Fstype,
-			Total:      int64(u.Total),
-			Used:       int64(u.Used),
-			Free:       int64(u.Free),
-			UsedRatio:  u.UsedPercent / 100,
-		}
-		for _, o := range p.Opts {
-			if o == "ro" {
-				v.ReadOnly = true
+		todo = append(todo, p)
+	}
+	// Query every mount at once, each with a deadline: a disconnected network
+	// drive or hung NFS mount must not stall the whole listing.
+	results := make([]*Volume, len(todo))
+	var wg sync.WaitGroup
+	for i, p := range todo {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			done := make(chan *disk.UsageStat, 1)
+			go func() {
+				u, err := disk.UsageWithContext(ctx, p.Mountpoint)
+				if err != nil {
+					u = nil
+				}
+				done <- u
+			}()
+			var u *disk.UsageStat
+			select {
+			case u = <-done:
+			case <-time.After(usageTimeout):
+			case <-ctx.Done():
 			}
+			if u == nil || u.Total == 0 {
+				return
+			}
+			v := &Volume{
+				Mountpoint: p.Mountpoint,
+				Device:     p.Device,
+				FSType:     p.Fstype,
+				Total:      int64(u.Total),
+				Used:       int64(u.Used),
+				Free:       int64(u.Free),
+				UsedRatio:  u.UsedPercent / 100,
+			}
+			for _, o := range p.Opts {
+				if o == "ro" {
+					v.ReadOnly = true
+				}
+			}
+			results[i] = v
+		}()
+	}
+	wg.Wait()
+	var out []Volume
+	for _, v := range results {
+		if v != nil {
+			out = append(out, *v)
 		}
-		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Mountpoint < out[j].Mountpoint })
 	return out, nil
@@ -98,7 +133,8 @@ func ForPath(vols []Volume, path string) *Volume {
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			cmpPath, cmpMp = lp, strings.ToLower(mp)
 		}
-		if strings.HasPrefix(cmpPath, cmpMp) && (best == nil || len(mp) > len(best.Mountpoint)) {
+		within := cmpPath == cmpMp || strings.HasPrefix(cmpPath, strings.TrimSuffix(cmpMp, string(filepath.Separator))+string(filepath.Separator))
+		if within && (best == nil || len(mp) > len(best.Mountpoint)) {
 			best = &vols[i]
 		}
 	}

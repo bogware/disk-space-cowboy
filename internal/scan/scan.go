@@ -110,7 +110,10 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		return nil, err
 	}
 	root = filepath.Clean(root)
-	info, err := os.Lstat(root)
+	// Stat, not Lstat: a root given as a link (macOS /tmp, a Windows
+	// junction) is scanned as the folder it points to. Links found inside
+	// the tree are still never followed.
+	info, err := os.Stat(root)
 	if err != nil {
 		return nil, err
 	}

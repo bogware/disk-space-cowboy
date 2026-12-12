@@ -102,8 +102,12 @@ func newPlanCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if p.Status == plan.StatusApplied {
+			if p.Status == plan.StatusApplied || len(p.Remaining().Actions) == 0 {
 				return fmt.Errorf("plan %s was already applied on %s", p.ID, p.AppliedAt.Format(time.DateTime))
+			}
+			if age := time.Since(p.CreatedAt); age > maxPlanAge {
+				return fmt.Errorf("plan %s is %s old and the disk has likely changed; run the command again for a fresh plan",
+					p.ID, ui.Age(age))
 			}
 			if !app.Interactive() || app.JSON {
 				return &ExitError{Code: ExitDeclined, Err: ErrNotInteractive}
@@ -126,6 +130,9 @@ func newPlanCmd(app *App) *cobra.Command {
 	})
 	return cmd
 }
+
+// maxPlanAge is how old a saved plan may be when applied.
+const maxPlanAge = 7 * 24 * time.Hour
 
 func statusColor(s string) string {
 	switch s {

@@ -174,7 +174,8 @@ By default only "safe" (regenerable) findings are included; --all adds the
 "review" ones. Naming detectors or categories includes all of their findings.
 
 Caches are cleared permanently (moving them to the trash would not free space);
-use --trash to send everything to the OS trash instead.`,
+use --trash to send removable files and folders to the OS trash instead. Cache
+clears and tool commands are permanent either way.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			min, err := ui.ParseBytes(minSize)
 			if err != nil {
@@ -186,7 +187,8 @@ use --trash to send everything to the OS trash instead.`,
 			}
 			var picked []junk.Finding
 			for _, f := range rep.Findings {
-				if f.Size < min && f.Advice == "" {
+				// Commands report nominal sizes (e.g. simulators); keep them.
+				if f.Size < min && f.Advice == "" && f.Kind != plan.KindCommand {
 					continue
 				}
 				if f.Safety == junk.Safe || all || len(args) > 0 || f.Advice != "" {
@@ -213,7 +215,7 @@ use --trash to send everything to the OS trash instead.`,
 	}
 	cmd.Flags().StringSliceVar(&roots, "root", nil, "project folders to search for build artifacts")
 	cmd.Flags().BoolVar(&all, "all", false, "include findings marked review")
-	cmd.Flags().BoolVar(&useTrash, "trash", false, "send items to the OS trash instead of deleting permanently")
+	cmd.Flags().BoolVar(&useTrash, "trash", false, "send files and folders to the OS trash instead of deleting them (cache clears and commands stay permanent)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show and save the plan without running it")
 	cmd.Flags().StringVar(&minSize, "min-size", "1MB", "skip findings smaller than this")
 	return cmd

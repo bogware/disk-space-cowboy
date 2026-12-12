@@ -15,6 +15,7 @@ import (
 
 	"github.com/bogware/disk-space-cowboy/internal/approve"
 	"github.com/bogware/disk-space-cowboy/internal/config"
+	"github.com/bogware/disk-space-cowboy/internal/junk"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
@@ -114,6 +115,7 @@ func (a *App) Journal() *plan.Journal { return plan.NewJournal(a.StateDir) }
 // Executor returns a plan executor that invalidates caches after changes.
 func (a *App) Executor() *plan.Executor {
 	e := plan.NewExecutor(a.Guard(), a.Journal())
+	e.AllowCommand = junk.KnownCommand
 	cache := a.ScanCache()
 	e.AfterChange = func() { _ = cache.Clear() }
 	return e
@@ -183,7 +185,17 @@ func (a *App) reviewAndApply(p *plan.Plan, dryRun bool) error {
 }
 
 func (a *App) approveAndRun(p *plan.Plan) error {
-	ids, err := approve.Ask(a.Out, approve.NewStdinReader(a.In, a.Out), p)
+	view := p.Remaining()
+	if len(view.Actions) < len(p.Actions) && !a.JSON {
+		fmt.Fprintf(a.Out, "%d action(s) of this plan already ran; showing the rest.\n", len(p.Actions)-len(view.Actions))
+	}
+	rd := approve.NewStdinReader(a.In, a.Out)
+	rd.Ctx = contextBackground()
+	ids, err := approve.Ask(a.Out, rd, view)
+	if errors.Is(err, approve.ErrCancelled) || errors.Is(err, io.EOF) {
+		fmt.Fprintln(a.Out, "\nCancelled. Nothing was changed.")
+		return silentExit(ExitDeclined)
+	}
 	if err != nil {
 		return err
 	}
@@ -200,7 +212,10 @@ func (a *App) approveAndRun(p *plan.Plan) error {
 	if rep.Freed > 0 {
 		a.say(ui.Flavor(a.Persona, "applied", ui.Bytes(rep.Freed)))
 	}
-	if rep.Failed > 0 || rep.Skipped > 0 {
+	switch {
+	case rep.OK == 0 && (rep.Failed > 0 || rep.Skipped > 0):
+		return silentExit(ExitFailure)
+	case rep.Failed > 0 || rep.Skipped > 0:
 		return silentExit(ExitPartial)
 	}
 	return nil

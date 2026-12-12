@@ -95,7 +95,7 @@ type Report struct {
 func (r *Report) ByCategory() map[string]int64 {
 	out := map[string]int64{}
 	for _, f := range r.Findings {
-		if d := Lookup(f.Detector); d != nil {
+		if d := Lookup(f.Detector); d != nil && f.Actionable() {
 			out[d.Category] += f.Size
 		}
 	}

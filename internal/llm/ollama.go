@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +21,8 @@ type Ollama struct {
 	host  string
 	model string
 	http  *http.Client
+	// NumCtx is the context window to request (num_ctx).
+	NumCtx int
 }
 
 // DefaultOllamaHost is used when no base URL is configured.
@@ -31,8 +36,14 @@ func NewOllama(host, model string) *Ollama {
 	if !strings.Contains(host, "://") {
 		host = "http://" + host
 	}
-	return &Ollama{host: strings.TrimRight(host, "/"), model: model, http: &http.Client{Timeout: 30 * time.Minute}}
+	return &Ollama{host: strings.TrimRight(host, "/"), model: model, NumCtx: DefaultOllamaContext,
+		http: &http.Client{Timeout: 30 * time.Minute}}
 }
+
+// DefaultOllamaContext is the context window requested from Ollama. Its own
+// default is small and silently drops the oldest tokens (the system prompt
+// and safety rules first) once tool schemas and results fill it.
+const DefaultOllamaContext = 32768
 
 // Name implements Provider.
 func (o *Ollama) Name() string { return "ollama" }
@@ -83,8 +94,12 @@ type ollamaChunk struct {
 // Chat implements Provider.
 func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (*Response, error) {
 	body := ollamaRequest{Model: o.model, Stream: true, Messages: o.toMessages(req)}
+	body.Options = map[string]any{}
+	if o.NumCtx > 0 {
+		body.Options["num_ctx"] = o.NumCtx
+	}
 	if req.MaxTokens > 0 {
-		body.Options = map[string]any{"num_predict": req.MaxTokens}
+		body.Options["num_predict"] = req.MaxTokens
 	}
 	for _, t := range req.Tools {
 		var ot ollamaTool
@@ -126,6 +141,8 @@ func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (*R
 	var usage Usage
 	stop := StopEnd
 	calls := 0
+	sawDone := false
+	callPrefix := "call_" + randomHex(4) + "_" // unique across turns
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -144,10 +161,11 @@ func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (*R
 		}
 		for _, tc := range ch.Message.ToolCalls {
 			calls++
-			out.Parts = append(out.Parts, Part{Type: PartToolCall, ToolCallID: "call_" + strconv.Itoa(calls),
+			out.Parts = append(out.Parts, Part{Type: PartToolCall, ToolCallID: callPrefix + strconv.Itoa(calls),
 				ToolName: tc.Function.Name, Args: argsOrEmpty(tc.Function.Arguments)})
 		}
 		if ch.Done {
+			sawDone = true
 			usage = Usage{InputTokens: ch.PromptEvalCount, OutputTokens: ch.EvalCount}
 			if ch.DoneReason == "length" {
 				stop = StopMaxTokens
@@ -156,6 +174,12 @@ func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (*R
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("ollama: %w", err)
+	}
+	if !sawDone {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("ollama: the reply stream ended early (connection dropped?)")
 	}
 	if text.Len() > 0 {
 		out.Parts = append([]Part{{Type: PartText, Text: text.String()}}, out.Parts...)
@@ -232,4 +256,10 @@ func (o *Ollama) ListModels(ctx context.Context) ([]string, error) {
 		out = append(out, m.Name)
 	}
 	return out, nil
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

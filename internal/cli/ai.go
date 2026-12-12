@@ -114,6 +114,7 @@ func newAskCmd(app *App) *cobra.Command {
 			}
 			var sp *spinner
 			started := false
+			rs := &agent.RevealStream{R: red, W: app.Out}
 			if !app.JSON {
 				sp = app.startSpinner(func() string { return "Doc is thinking…" })
 				a.OnText = func(s string) {
@@ -124,7 +125,7 @@ func newAskCmd(app *App) *cobra.Command {
 					if !started {
 						started = true
 					}
-					fmt.Fprint(app.Out, red.Reveal(s))
+					rs.Write(s)
 				}
 				a.OnToolStart = func(name, summary string) {
 					if sp != nil {
@@ -135,6 +136,7 @@ func newAskCmd(app *App) *cobra.Command {
 						label += " " + ui.Truncate(summary, 60)
 					}
 					if started {
+						rs.Flush()
 						fmt.Fprintln(app.Out)
 						started = false
 					}
@@ -148,6 +150,7 @@ func newAskCmd(app *App) *cobra.Command {
 				}
 			}
 			text, err := a.Send(ctx, strings.Join(args, " "))
+			rs.Flush()
 			if sp != nil {
 				sp.Stop()
 			}
@@ -193,17 +196,19 @@ You are explaining a report the user just ran. You have no tools in this mode. I
 what stands out, the biggest safe wins, anything that needs care, and the exact dscowboy command(s) to act
 (e.g. dscowboy clean, dscowboy dupes <path> --plan, dscowboy trash <path>).`
 	req := llm.Request{System: system, MaxTokens: app.Cfg.Provider(prov.Name()).MaxTokens,
-		Messages: []llm.Message{llm.UserText("Report: " + title + "\n\n" + payload)}}
+		Messages: []llm.Message{llm.UserText("Report: " + red.Text(title) + "\n\n" + payload)}}
 	fmt.Fprintf(app.Out, "\n%s %s\n", ui.Paint(ui.S.Header, ui.DocName+"'s take"), ui.Paint(ui.S.Muted, "("+prov.Name()+", privacy "+red.Level+")"))
 	sp := app.startSpinner(func() string { return "Doc is reading the chart…" })
 	first := true
+	rs := &agent.RevealStream{R: red, W: app.Out}
 	_, err = prov.Chat(ctx, req, func(s string) {
 		if first {
 			sp.Stop()
 			first = false
 		}
-		fmt.Fprint(app.Out, red.Reveal(s))
+		rs.Write(s)
 	})
+	rs.Flush()
 	sp.Stop()
 	fmt.Fprintln(app.Out)
 	return err

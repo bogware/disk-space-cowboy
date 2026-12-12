@@ -29,5 +29,16 @@ func SkipEntry(_ string, e fs.DirEntry) bool {
 	return e.Type()&(fs.ModeSymlink|fs.ModeIrregular|fs.ModeDevice|fs.ModeNamedPipe|fs.ModeSocket|fs.ModeCharDevice) != 0
 }
 
-// CloudOnly reports whether a file is a cloud placeholder without local data.
-func CloudOnly(fs.FileInfo) bool { return false }
+// CloudOnly reports whether a file has no local data: a macOS "dataless"
+// cloud placeholder (iCloud Drive, File Provider apps), or any file with a
+// size but no allocated blocks. Reading such a file would download it.
+func CloudOnly(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Size() == 0 {
+		return false
+	}
+	return st.Blocks == 0 || dataless(st)
+}
+
+// HasData reports whether info is a regular file.
+func HasData(info fs.FileInfo) bool { return info.Mode().IsRegular() }

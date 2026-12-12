@@ -55,9 +55,11 @@ type Group struct {
 
 // Result is the outcome of a search.
 type Result struct {
-	Groups   []Group       `json:"groups"`
-	Wasted   int64         `json:"wasted"`
-	Scanned  int64         `json:"files_scanned"`
+	Groups  []Group `json:"groups"`
+	Wasted  int64   `json:"wasted"`
+	Scanned int64   `json:"files_scanned"`
+	// Aliases counts extra names of one file (hard links) that were left out.
+	Aliases  int64         `json:"hard_links_skipped,omitempty"`
 	Errors   int64         `json:"errors"`
 	Duration time.Duration `json:"duration_ns"`
 }
@@ -66,6 +68,7 @@ type candidate struct {
 	path string
 	size int64
 	mod  time.Time
+	info fs.FileInfo
 }
 
 const partialChunk = 16 << 10
@@ -74,7 +77,8 @@ const partialChunk = 16 << 10
 func Find(ctx context.Context, opts Options) (*Result, error) {
 	start := time.Now()
 	if opts.MinSize <= 0 {
-		opts.MinSize = 1 << 20
+		// Empty files are all "identical" but waste nothing.
+		opts.MinSize = 1
 	}
 	if opts.Workers <= 0 {
 		opts.Workers = max(2, runtime.NumCPU())
@@ -88,7 +92,6 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 	prog.Stage.Store("scanning")
 	bySize := map[int64][]candidate{}
 	seenPath := map[string]bool{}
-	seenInode := map[[2]uint64]bool{}
 	for _, root := range opts.Roots {
 		root, err := filepath.Abs(root)
 		if err != nil {
@@ -121,7 +124,7 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 				return nil
 			}
 			info, err := d.Info()
-			if err != nil || !info.Mode().IsRegular() || info.Size() < opts.MinSize || scan.CloudOnly(info) {
+			if err != nil || !scan.HasData(info) || info.Size() < opts.MinSize || scan.CloudOnly(info) {
 				return nil
 			}
 			key := strings.ToLower(p)
@@ -132,15 +135,9 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 				return nil
 			}
 			seenPath[key] = true
-			if id, ok := inode(info); ok {
-				if seenInode[id] {
-					return nil // hard link to a file already counted: not a duplicate
-				}
-				seenInode[id] = true
-			}
 			res.Scanned++
 			prog.Files.Add(1)
-			bySize[info.Size()] = append(bySize[info.Size()], candidate{p, info.Size(), info.ModTime()})
+			bySize[info.Size()] = append(bySize[info.Size()], candidate{p, info.Size(), info.ModTime(), info})
 			return nil
 		})
 		if werr != nil && ctx.Err() != nil {
@@ -150,10 +147,29 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 
 	// Stage 2: partial hash on same-size groups.
 	prog.Stage.Store("hashing")
+	// Names of the same file (hard links, the same folder reached by two
+	// paths) are not duplicates: removing one frees nothing and may remove
+	// the only copy. Keep one name per file identity.
 	var groups [][]candidate
 	for _, g := range bySize {
-		if len(g) > 1 {
-			groups = append(groups, g)
+		if len(g) < 2 {
+			continue
+		}
+		seen := map[[2]uint64]bool{}
+		var uniq []candidate
+		for _, c := range g {
+			if id, ok := fileID(c.path, c.info); ok {
+				if seen[id] {
+					res.Aliases++
+					continue
+				}
+				seen[id] = true
+			}
+			c.info = nil
+			uniq = append(uniq, c)
+		}
+		if len(uniq) > 1 {
+			groups = append(groups, uniq)
 		}
 	}
 	partial := regroup(ctx, groups, opts.Workers, prog, &res.Errors, func(c candidate) (string, error) {
@@ -372,9 +388,12 @@ func AddToPlan(p *plan.Plan, g *plan.Guard, groups []Group, keep KeepRule) []err
 				continue
 			}
 			reason := fmt.Sprintf("duplicate of %s", grp.Files[k].Path)
-			if _, err := p.AddPath(g, plan.KindTrash, f.Path, reason, fmt.Sprintf("duplicate-group-%d", gi+1), grp.Size); err != nil {
+			a, err := p.AddPath(g, plan.KindTrash, f.Path, reason, fmt.Sprintf("duplicate-group-%d", gi+1), grp.Size)
+			if err != nil {
 				errs = append(errs, err)
+				continue
 			}
+			a.Keep = grp.Files[k].Path
 		}
 	}
 	return errs

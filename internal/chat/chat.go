@@ -89,7 +89,16 @@ func Run(opts Options) error {
 	red.Restore(sess.Handles)
 	pc := opts.Cfg.Provider(prov.Name())
 	a := agent.New(prov, red, opts.Deps, opts.Persona, pc.MaxTokens)
+	freshNote := ""
+	if len(sess.Messages) > 0 && !agent.HistoryCompatible(sess.Provider, sess.Privacy, prov.Name(), red.Level) {
+		// Replaying it would send earlier messages somewhere new, or under
+		// weaker redaction than they need now.
+		freshNote = fmt.Sprintf("This session was with %s at %s privacy; its messages won't be sent to %s at %s. Starting a fresh conversation.",
+			sess.Provider, orDefault(sess.Privacy, "unknown"), prov.Name(), red.Level)
+		sess = NewSession()
+	}
 	a.History = sess.Messages
+	a.HistoryProvider, a.HistoryPrivacy = sess.Provider, sess.Privacy
 	a.Usage = sess.Usage
 
 	prompt := plainPrompt
@@ -109,6 +118,14 @@ func Run(opts Options) error {
 		rlCfg.FuncIsTerminal = func() bool { return false }
 		rlCfg.HistoryFile = ""
 	}
+	if rlCfg.HistoryFile != "" {
+		_ = os.MkdirAll(opts.StateDir, 0o700)
+		// Typed prompts can be personal: keep the history file private.
+		if f, err := os.OpenFile(rlCfg.HistoryFile, os.O_CREATE|os.O_RDONLY, 0o600); err == nil {
+			f.Close()
+		}
+		_ = os.Chmod(rlCfg.HistoryFile, 0o600)
+	}
 	rl, err := readline.NewFromConfig(rlCfg)
 	if err != nil {
 		return err
@@ -118,6 +135,9 @@ func Run(opts Options) error {
 	r := &repl{opts: opts, rl: rl, agent: a, session: sess, store: store, out: rl.Stdout()}
 	r.wire()
 	r.banner(len(sess.Messages) > 0)
+	if freshNote != "" {
+		fmt.Fprintln(r.out, ui.Paint(ui.S.Warn, freshNote))
+	}
 
 	for {
 		line, err := rl.ReadLine()
@@ -289,6 +309,9 @@ func (r *repl) turn(parent context.Context, text string) {
 		fmt.Fprintln(r.out, ui.Paint(ui.S.Muted, "(interrupted)"))
 	case err != nil:
 		fmt.Fprintln(r.out, ui.Paint(ui.S.Bad, "error: ")+err.Error())
+		if contextTooLong(err) {
+			fmt.Fprintln(r.out, ui.Paint(ui.S.Muted, "The conversation is too long for this model. /new starts a fresh one (this one stays saved)."))
+		}
 	}
 	fmt.Fprintln(r.out)
 	if r.session.Title == "" {
@@ -303,7 +326,11 @@ func (r *repl) save() {
 	}
 	r.session.Messages = r.agent.History
 	r.session.Usage = r.agent.Usage
-	r.session.Provider = r.agent.Provider.Name()
+	r.session.Provider = r.agent.HistoryProvider
+	if r.session.Provider == "" {
+		r.session.Provider = r.agent.Provider.Name()
+	}
+	r.session.Privacy = r.agent.HistoryPrivacy
 	r.session.Model = r.agent.Provider.Model()
 	r.session.Handles = r.agent.Redactor.Paths
 	if err := r.store.Save(r.session); err != nil {
@@ -360,7 +387,10 @@ func (r *repl) command(ctx context.Context, line string) (quit bool) {
 			return false
 		}
 		red := agent.NewRedactor(args[0])
-		r.agent.SetProvider(r.agent.Provider, red)
+		if r.agent.SetProvider(r.agent.Provider, red) {
+			r.session = NewSession()
+			fmt.Fprintln(r.out, ui.Paint(ui.S.Muted, "Earlier messages were sent with less redaction, so they won't be sent again. Starting a fresh conversation."))
+		}
 		fmt.Fprintf(r.out, "Privacy set to %s for this session.\n", args[0])
 	case "/persona":
 		if len(args) == 0 {
@@ -445,7 +475,10 @@ func (r *repl) switchProvider(ctx context.Context, name, model string) {
 		fmt.Fprintln(r.out, ui.Paint(ui.S.Bad, "error: ")+err.Error())
 		return
 	}
-	r.agent.SetProvider(p, red)
+	if r.agent.SetProvider(p, red) {
+		r.session = NewSession()
+		fmt.Fprintln(r.out, ui.Paint(ui.S.Muted, "The conversation so far stays with the previous provider; starting a fresh one."))
+	}
 	r.agent.MaxTokens = r.opts.Cfg.Provider(p.Name()).MaxTokens
 	fmt.Fprintf(r.out, "Now using %s (%s), privacy %s.\n", p.Name(), p.Model(), red.Level)
 }
@@ -505,4 +538,19 @@ func startSpinner(w io.Writer, label string) *spinner {
 func (s *spinner) Stop() {
 	close(s.stop)
 	<-s.done
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+// contextTooLong recognizes providers' "prompt is too long" errors.
+func contextTooLong(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "context length") || strings.Contains(m, "context window") ||
+		strings.Contains(m, "prompt is too long") || strings.Contains(m, "maximum context") ||
+		strings.Contains(m, "too many tokens") || strings.Contains(m, "context_length_exceeded")
 }

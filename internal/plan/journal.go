@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -82,7 +83,8 @@ func (j *Journal) Entries() ([]Entry, error) {
 }
 
 // Restorable returns trashed entries that have not been restored, newest
-// first, optionally limited to one plan.
+// first, optionally limited to one plan. Entries are matched in order, so an
+// item trashed again after an undo is restorable again.
 func (j *Journal) Restorable(planID string) ([]Entry, error) {
 	all, err := j.Entries()
 	if err != nil {
@@ -92,25 +94,26 @@ func (j *Journal) Restorable(planID string) ([]Entry, error) {
 		plan string
 		id   int
 	}
-	restored := map[key]bool{}
-	for _, e := range all {
-		if e.Restored {
-			restored[key{e.PlanID, e.ActionID}] = true
+	open := map[key]int{} // key -> index of the trash entry not yet restored
+	for i, e := range all {
+		k := key{e.PlanID, e.ActionID}
+		switch {
+		case e.Restored:
+			delete(open, k)
+		case e.OK && e.Kind == KindTrash && e.Trash != nil:
+			open[k] = i
 		}
 	}
-	var out []Entry
-	for i := len(all) - 1; i >= 0; i-- {
-		e := all[i]
-		if e.Restored || !e.OK || e.Kind != KindTrash || e.Trash == nil {
-			continue
+	var idx []int
+	for k, i := range open {
+		if planID == "" || k.plan == planID {
+			idx = append(idx, i)
 		}
-		if planID != "" && e.PlanID != planID {
-			continue
-		}
-		if restored[key{e.PlanID, e.ActionID}] {
-			continue
-		}
-		out = append(out, e)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(idx)))
+	out := make([]Entry, 0, len(idx))
+	for _, i := range idx {
+		out = append(out, all[i])
 	}
 	return out, nil
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,29 @@ import (
 )
 
 const day = 24 * time.Hour
+
+// The only commands detectors can propose. KnownCommand checks plan actions
+// against this list before they run, so an edited plan file can't run
+// anything else.
+var (
+	cmdGoCleanCache    = []string{"go", "clean", "-cache"}
+	cmdGoCleanModcache = []string{"go", "clean", "-modcache"}
+	cmdBrewCleanup     = []string{"brew", "cleanup", "--prune=all"}
+	cmdSimctlDelete    = []string{"xcrun", "simctl", "delete", "unavailable"}
+	cmdDockerPrune     = []string{"docker", "system", "prune", "--force"}
+	cmdCondaClean      = []string{"conda", "clean", "--all", "--yes"}
+	knownCommands      = [][]string{cmdGoCleanCache, cmdGoCleanModcache, cmdBrewCleanup, cmdSimctlDelete, cmdDockerPrune, cmdCondaClean}
+)
+
+// KnownCommand reports whether argv is exactly one of the built-in commands.
+func KnownCommand(argv []string) bool {
+	for _, k := range knownCommands {
+		if slices.Equal(k, argv) {
+			return true
+		}
+	}
+	return false
+}
 
 var registry = []Detector{
 	{
@@ -120,7 +144,7 @@ var registry = []Detector{
 				return nil, nil
 			}
 			return []Finding{{Name: "Go build cache", Path: dir, Kind: plan.KindCommand,
-				Command: []string{"go", "clean", "-cache"}, Size: plan.DirSize(dir), Safety: Safe,
+				Command: cmdGoCleanCache, Size: plan.DirSize(dir), Safety: Safe,
 				Note: "rebuilt automatically; next builds are slower"}}, nil
 		},
 	},
@@ -135,7 +159,7 @@ var registry = []Detector{
 				return nil, nil
 			}
 			return []Finding{{Name: "Go module cache", Path: dir, Kind: plan.KindCommand,
-				Command: []string{"go", "clean", "-modcache"}, Size: plan.DirSize(dir), Safety: Review,
+				Command: cmdGoCleanModcache, Size: plan.DirSize(dir), Safety: Review,
 				Note: "modules are re-downloaded; offline builds will fail until then"}}, nil
 		},
 	},
@@ -208,7 +232,7 @@ var registry = []Detector{
 				return nil, nil
 			}
 			return []Finding{{Name: "Homebrew download cache", Path: dir, Kind: plan.KindCommand,
-				Command: []string{"brew", "cleanup", "--prune=all"}, Size: plan.DirSize(dir), Safety: Safe,
+				Command: cmdBrewCleanup, Size: plan.DirSize(dir), Safety: Safe,
 				Note: "also removes outdated formula versions"}}, nil
 		},
 	},
@@ -223,8 +247,10 @@ var registry = []Detector{
 				}
 				f := Finding{Name: "Conda package cache (" + d + ")", Path: dir, Size: plan.DirSize(dir), Safety: Review,
 					Note: "tarballs and unused packages; environments keep working"}
-				if c.has("conda") {
-					f.Kind, f.Command = plan.KindCommand, []string{"conda", "clean", "--all", "--yes"}
+				// `conda clean` cleans the conda on PATH; one command covers it,
+				// other installs are advice.
+				if c.has("conda") && !hasCommand(out) {
+					f.Kind, f.Command = plan.KindCommand, cmdCondaClean
 				} else {
 					f.Advice = "conda clean --all"
 				}
@@ -238,11 +264,22 @@ var registry = []Detector{
 		Description: "Hugging Face hub, Playwright and Puppeteer browser downloads.",
 		Find: func(c *Context) ([]Finding, error) {
 			var out []Finding
+			// Only the hub and datasets caches: HF_HOME also holds the login
+			// token and accelerate config.
 			hf := filepath.Join(c.xdgCache(), "huggingface")
 			if v := c.Getenv("HF_HOME"); v != "" {
 				hf = v
 			}
-			out = append(out, dirFinding(hf, "Hugging Face cache", Review, "downloaded models and datasets; re-downloaded when needed", 0)...)
+			hub := filepath.Join(hf, "hub")
+			if v := c.Getenv("HF_HUB_CACHE"); v != "" {
+				hub = v
+			}
+			datasets := filepath.Join(hf, "datasets")
+			if v := c.Getenv("HF_DATASETS_CACHE"); v != "" {
+				datasets = v
+			}
+			out = append(out, dirFinding(hub, "Hugging Face models", Review, "downloaded models; re-downloaded when needed", 0)...)
+			out = append(out, dirFinding(datasets, "Hugging Face datasets", Review, "downloaded datasets; re-downloaded when needed", 0)...)
 			pw := byOS(filepath.Join(c.localAppData(), "ms-playwright"), filepath.Join(c.macCaches(), "ms-playwright"), filepath.Join(c.xdgCache(), "ms-playwright"))
 			out = append(out, dirFinding(pw, "Playwright browsers", Review, "reinstall with `npx playwright install`", 0)...)
 			out = append(out, dirFinding(filepath.Join(c.Home, ".cache", "puppeteer"), "Puppeteer browsers", Review, "re-downloaded on next install", 0)...)
@@ -275,7 +312,7 @@ var registry = []Detector{
 			out = append(out, dirFinding(filepath.Join(dev, "CoreSimulator", "Caches"), "Simulator caches", Safe, "", 0)...)
 			if c.has("xcrun") && isDir(filepath.Join(dev, "CoreSimulator", "Devices")) {
 				out = append(out, Finding{Name: "Unavailable simulators", Kind: plan.KindCommand,
-					Command: []string{"xcrun", "simctl", "delete", "unavailable"}, Size: 1, Safety: Safe,
+					Command: cmdSimctlDelete, Size: 1, Safety: Safe,
 					Note: "size unknown until run"})
 			}
 			return out, nil
@@ -399,7 +436,7 @@ func findDocker(c *Context) ([]Finding, error) {
 		return nil, nil
 	}
 	return []Finding{{Name: "Docker reclaimable data", Kind: plan.KindCommand,
-		Command: []string{"docker", "system", "prune", "--force"}, Size: total, Safety: Review,
+		Command: cmdDockerPrune, Size: total, Safety: Review,
 		Note: "removes stopped containers, dangling images, unused networks, build cache (" + strings.Join(parts, ", ") + "); volumes are kept"}}, nil
 }
 
@@ -407,6 +444,17 @@ var downloadExts = map[string]bool{
 	".exe": true, ".msi": true, ".msix": true, ".dmg": true, ".pkg": true, ".iso": true, ".img": true,
 	".zip": true, ".7z": true, ".rar": true, ".tar": true, ".gz": true, ".tgz": true, ".xz": true,
 	".deb": true, ".rpm": true, ".appimage": true,
+}
+
+var archiveExts = map[string]bool{".zip": true, ".7z": true, ".rar": true, ".tar": true, ".gz": true, ".tgz": true, ".xz": true}
+
+func hasCommand(fs []Finding) bool {
+	for _, f := range fs {
+		if f.Kind == plan.KindCommand {
+			return true
+		}
+	}
+	return false
 }
 
 func findOldDownloads(c *Context) ([]Finding, error) {
@@ -426,9 +474,12 @@ func findOldDownloads(c *Context) ([]Finding, error) {
 			continue
 		}
 		age := int(time.Since(info.ModTime()).Hours() / 24)
+		note := strconv.Itoa(age) + " days old; installers and disk images are usually re-downloadable"
+		if archiveExts[strings.ToLower(filepath.Ext(e.Name()))] {
+			note = strconv.Itoa(age) + " days old; archives can hold your own files, so check before removing"
+		}
 		out = append(out, Finding{Name: "Old download: " + e.Name(), Path: filepath.Join(dir, e.Name()),
-			Kind: plan.KindTrash, Size: info.Size(), Safety: Review,
-			Note: strconv.Itoa(age) + " days old; installers and archives are usually re-downloadable"})
+			Kind: plan.KindTrash, Size: info.Size(), Safety: Review, Note: note})
 	}
 	return out, nil
 }

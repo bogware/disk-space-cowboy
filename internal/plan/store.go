@@ -69,7 +69,36 @@ func (s *Store) Load(id string) (*Plan, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("plan %s: %w", id, err)
 	}
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("plan %s is damaged or was edited: %w", id, err)
+	}
 	return &p, nil
+}
+
+// Validate rejects malformed plans: unknown kinds, duplicate IDs, relative
+// paths, or path actions without a path.
+func (p *Plan) Validate() error {
+	seen := map[int]bool{}
+	for _, a := range p.Actions {
+		if a.ID <= 0 || seen[a.ID] {
+			return fmt.Errorf("bad or duplicate action id %d", a.ID)
+		}
+		seen[a.ID] = true
+		switch a.Kind {
+		case KindTrash, KindDelete, KindClear:
+			if a.Path == "" || !filepath.IsAbs(a.Path) {
+				return fmt.Errorf("action %d: path must be absolute", a.ID)
+			}
+		case KindCommand:
+			if len(a.Command) == 0 {
+				return fmt.Errorf("action %d: empty command", a.ID)
+			}
+		case KindEmptyTrash:
+		default:
+			return fmt.Errorf("action %d: unknown kind %q", a.ID, a.Kind)
+		}
+	}
+	return nil
 }
 
 // List returns all plans, newest first.

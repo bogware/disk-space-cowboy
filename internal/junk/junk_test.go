@@ -122,7 +122,7 @@ func TestGuardTrimsClearFinding(t *testing.T) {
 	old := time.Now().Add(-72 * time.Hour)
 	mk(t, filepath.Join(dir, "junk.tmp"), 300)
 	mk(t, filepath.Join(dir, "claude", "pad.md"), 700)
-	for _, p := range []string{filepath.Join(dir, "junk.tmp"), filepath.Join(dir, "claude")} {
+	for _, p := range []string{filepath.Join(dir, "junk.tmp"), filepath.Join(dir, "claude"), filepath.Join(dir, "claude", "pad.md")} {
 		_ = os.Chtimes(p, old, old)
 	}
 	g := plan.NewGuard()

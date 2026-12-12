@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -26,9 +27,10 @@ type Redactor struct {
 	home  string
 	user  string
 
-	mu    sync.Mutex
-	ids   map[string]int
-	Paths []string `json:"paths"` // handle n refers to Paths[n-1]
+	mu     sync.Mutex
+	ids    map[string]int
+	userRx *regexp.Regexp
+	Paths  []string `json:"paths"` // handle n refers to Paths[n-1]
 }
 
 // NewRedactor builds a redactor for level.
@@ -108,21 +110,43 @@ func (r *Redactor) Path(p string) string {
 	}
 }
 
-// Text redacts free text: the home directory and username are masked at
-// standard and strict levels. (Strict cannot find arbitrary paths in prose;
-// tool output is redacted structurally instead.)
+// Text redacts free text. At standard and strict levels the home folder and
+// the username (as a whole word or path segment) are masked. At strict,
+// absolute paths found in the text (error messages, notes, the person's own
+// words) also become handles first.
 func (r *Redactor) Text(s string) string {
 	if r.Level == config.PrivacyFull || s == "" {
 		return s
+	}
+	if r.Level == config.PrivacyStrict {
+		s = pathSpanRe.ReplaceAllStringFunc(s, func(m string) string {
+			p := strings.TrimRight(m, ".,;)")
+			return r.Path(filepath.Clean(p)) + m[len(p):]
+		})
 	}
 	if r.home != "" {
 		s = replaceFold(s, r.home, "~")
 		s = replaceFold(s, filepath.ToSlash(r.home), "~")
 	}
-	if len(r.user) >= 3 {
-		s = replaceFold(s, r.user, "<user>")
+	if len(r.user) >= 2 {
+		s = r.userRe().ReplaceAllString(s, "${1}<user>${2}")
 	}
 	return s
+}
+
+// pathSpanRe finds absolute paths in prose: drive paths (segments may hold
+// spaces; a colon or quote ends them) and Unix paths of two or more segments.
+var pathSpanRe = regexp.MustCompile(`[A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/]?)*|/(?:[^/\s"'<>:]+/)+[^/\s"'<>:]*`)
+
+// userRe matches the username as a whole word or path segment, so a name
+// like "dev" does not mangle "devtools" or IDs such as "docker#1".
+func (r *Redactor) userRe() *regexp.Regexp {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.userRx == nil {
+		r.userRx = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}_#-])` + regexp.QuoteMeta(r.user) + `($|[^\p{L}\p{N}_#-])`)
+	}
+	return r.userRx
 }
 
 func replaceFold(s, old, repl string) string {
@@ -211,4 +235,38 @@ func looksLikePath(s string) bool {
 		return false
 	}
 	return filepath.IsAbs(s) || (len(s) > 2 && s[1] == ':' && (s[2] == '\\' || s[2] == '/'))
+}
+
+// RevealStream writes streamed model text with strict-mode handles revealed.
+// A handle split across chunks ("@p1" then "2[.mp4]") is held back until it
+// is complete, so the person never sees the wrong path.
+type RevealStream struct {
+	R       *Redactor
+	W       io.Writer
+	pending string
+}
+
+var partialHandleRe = regexp.MustCompile(`^@(p(\d+(\[[^\]]*)?)?)?$`)
+
+// Write emits chunk.
+func (s *RevealStream) Write(chunk string) {
+	if s.R == nil || s.R.Level != config.PrivacyStrict {
+		fmt.Fprint(s.W, chunk)
+		return
+	}
+	buf := s.pending + chunk
+	cut := len(buf)
+	if i := strings.LastIndexByte(buf, '@'); i >= 0 && len(buf)-i < 64 && partialHandleRe.MatchString(buf[i:]) {
+		cut = i
+	}
+	fmt.Fprint(s.W, s.R.Reveal(buf[:cut]))
+	s.pending = buf[cut:]
+}
+
+// Flush emits anything held back.
+func (s *RevealStream) Flush() {
+	if s.pending != "" {
+		fmt.Fprint(s.W, s.R.Reveal(s.pending))
+		s.pending = ""
+	}
 }

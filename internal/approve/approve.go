@@ -4,12 +4,16 @@ package approve
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/trash"
@@ -21,20 +25,63 @@ type LineReader interface {
 	ReadLine(prompt string) (string, error)
 }
 
+// ErrCancelled is returned when the person interrupts a prompt (Ctrl-C).
+var ErrCancelled = errors.New("cancelled")
+
 // StdinReader adapts an io.Reader/io.Writer pair to LineReader.
 type StdinReader struct {
 	In  *bufio.Reader
 	Out io.Writer
+	// Ctx, when set, ends a pending read with ErrCancelled once it is done
+	// (Ctrl-C), even though the terminal read itself is still blocked.
+	Ctx   context.Context
+	lines chan lineResult
 }
 
-// NewStdinReader wraps r and w.
+type lineResult struct {
+	line string
+	err  error
+}
+
+// NewStdinReader wraps r and w. When r is a terminal, anything typed before
+// the first prompt is discarded.
 func NewStdinReader(r io.Reader, w io.Writer) *StdinReader {
+	if f, ok := r.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		flushTerminalInput(f)
+	}
 	return &StdinReader{In: bufio.NewReader(r), Out: w}
 }
 
 // ReadLine implements LineReader.
 func (s *StdinReader) ReadLine(prompt string) (string, error) {
 	fmt.Fprint(s.Out, prompt)
+	if s.Ctx == nil {
+		return s.read()
+	}
+	if s.lines == nil {
+		s.lines = make(chan lineResult, 1)
+		go func() {
+			for {
+				line, err := s.read()
+				s.lines <- lineResult{line, err}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	select {
+	case r := <-s.lines:
+		if r.err != nil && s.Ctx.Err() != nil {
+			return "", ErrCancelled
+		}
+		return r.line, r.err
+	case <-s.Ctx.Done():
+		return "", ErrCancelled
+	}
+}
+
+func (s *StdinReader) read() (string, error) {
 	line, err := s.In.ReadString('\n')
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
 		return "", err
@@ -42,17 +89,30 @@ func (s *StdinReader) ReadLine(prompt string) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
+// itemWidth is the widest ITEM cell; longer items are shortened in the table
+// and printed in full below it, so nothing being changed is ever hidden.
+const itemWidth = 70
+
 // Render prints a plan as a numbered table.
 func Render(w io.Writer, p *plan.Plan) {
-	fmt.Fprintf(w, "\n%s %s\n", ui.Paint(ui.S.Title, "Plan "+p.ID), ui.Paint(ui.S.Muted, "("+p.Source+")"))
+	fmt.Fprintf(w, "\n%s %s\n", ui.Paint(ui.S.Title, "Plan "+p.ID), ui.Paint(ui.S.Muted, "("+ui.Sanitize(p.Source)+")"))
 	if p.Title != "" {
-		fmt.Fprintf(w, "%s\n", p.Title)
+		fmt.Fprintf(w, "%s\n", ui.Sanitize(p.Title))
+	}
+	fromModel := strings.HasPrefix(p.Source, "agent")
+	if fromModel {
+		fmt.Fprintln(w, ui.Paint(ui.S.Muted, "The title and WHY text were written by the AI. ACTION and ITEM are exactly what will happen."))
 	}
 	t := &ui.Table{
 		Headers:    []string{"#", "ACTION", "SIZE", "ITEM", "WHY"},
 		RightAlign: map[int]bool{0: true, 2: true},
 	}
 	irreversible, trashed := 0, 0
+	type full struct {
+		id   int
+		text string
+	}
+	var long []full
 	for _, a := range p.Actions {
 		kind := string(a.Kind)
 		switch a.Kind {
@@ -63,12 +123,23 @@ func Render(w io.Writer, p *plan.Plan) {
 			kind = ui.Paint(ui.S.Bad, kind+"!")
 			irreversible++
 		}
+		item := ui.Sanitize(a.Describe())
+		cell := ui.Truncate(item, itemWidth)
+		if cell != item {
+			long = append(long, full{a.ID, item})
+		}
 		t.Rows = append(t.Rows, []string{
 			strconv.Itoa(a.ID), kind, ui.Bytes(a.Size),
-			ui.Paint(ui.S.Path, ui.Truncate(a.Describe(), 70)), ui.Clip(a.Reason, 56),
+			ui.Paint(ui.S.Path, cell), ui.Clip(ui.Sanitize(a.Reason), 56),
 		})
 	}
 	t.Render(w)
+	if len(long) > 0 {
+		fmt.Fprintln(w, ui.Paint(ui.S.Muted, "\nFull text of shortened items:"))
+		for _, l := range long {
+			fmt.Fprintf(w, "%3d  %s\n", l.id, ui.Paint(ui.S.Path, l.text))
+		}
+	}
 	fmt.Fprintf(w, "\nTotal: %s across %d action(s).", ui.Paint(ui.S.Size, ui.Bytes(p.TotalSize())), len(p.Actions))
 	if irreversible > 0 {
 		fmt.Fprintf(w, " %s", ui.Paint(ui.S.Bad, fmt.Sprintf("%d action(s) marked ! cannot be undone.", irreversible)))
@@ -78,7 +149,7 @@ func Render(w io.Writer, p *plan.Plan) {
 	}
 	fmt.Fprintln(w)
 	for _, n := range p.Notes {
-		fmt.Fprintf(w, "%s %s\n", ui.Paint(ui.S.Warn, "note:"), n)
+		fmt.Fprintf(w, "%s %s\n", ui.Paint(ui.S.Warn, "note:"), ui.Sanitize(n))
 	}
 }
 
@@ -118,8 +189,13 @@ func Ask(w io.Writer, in LineReader, p *plan.Plan) ([]int, error) {
 			}
 			return confirmSubset(w, in, p, ids)
 		default:
-			if ids, perr := ParseSelection(ans, len(p.Actions)); perr == nil {
+			ids, perr := ParseSelection(ans, len(p.Actions))
+			if perr == nil {
 				return confirmSubset(w, in, p, ids)
+			}
+			if strings.ContainsAny(ans, "0123456789") {
+				fmt.Fprintln(w, ui.Paint(ui.S.Warn, perr.Error()))
+				continue
 			}
 			fmt.Fprintln(w, ui.Paint(ui.S.Warn, "Please answer a, n, or s."))
 		}
@@ -184,13 +260,20 @@ func RenderReport(w io.Writer, p *plan.Plan, rep plan.Report) {
 		}
 		switch {
 		case r.OK:
-			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Good, "✓"), ui.Truncate(a.Describe(), 80), ui.Paint(ui.S.Muted, ui.Bytes(r.Freed)))
+			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Good, "✓"), ui.Truncate(ui.Sanitize(a.Describe()), 80), ui.Paint(ui.S.Muted, ui.Bytes(r.Freed)))
+			if r.Error != "" {
+				fmt.Fprintf(w, "    %s\n", ui.Paint(ui.S.Warn, "note: "+r.Error))
+			}
 		case r.Skipped:
-			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Warn, "-"), ui.Truncate(a.Describe(), 80), ui.Paint(ui.S.Muted, "skipped: "+r.Error))
+			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Warn, "-"), ui.Truncate(ui.Sanitize(a.Describe()), 80), ui.Paint(ui.S.Muted, "skipped: "+r.Error))
 		default:
-			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Bad, "✗"), ui.Truncate(a.Describe(), 80), ui.Paint(ui.S.Bad, r.Error))
+			fmt.Fprintf(w, "  %s %s %s\n", ui.Paint(ui.S.Bad, "✗"), ui.Truncate(ui.Sanitize(a.Describe()), 80), ui.Paint(ui.S.Bad, r.Error))
 		}
 	}
 	fmt.Fprintf(w, "\nReclaimed ~%s · %d ok, %d failed, %d skipped.\n",
 		ui.Paint(ui.S.Size, ui.Bytes(rep.Freed)), rep.OK, rep.Failed, rep.Skipped)
+	if rep.Trashed > 0 {
+		fmt.Fprintf(w, "%s of that is in the %s and still uses disk space until you empty it.\n",
+			ui.Bytes(rep.Trashed), trash.Name())
+	}
 }

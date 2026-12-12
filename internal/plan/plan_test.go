@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -234,10 +235,9 @@ func TestClearKeepsProtectedItems(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, p := range []string{dir, filepath.Join(dir, "a.tmp"), filepath.Join(dir, "claude"), filepath.Join(dir, "nest"),
-		filepath.Join(dir, "nest", "z.tmp"), filepath.Join(dir, "nest", "keep")} {
-		_ = os.Chtimes(p, old, old)
-	}
+	_ = filepath.WalkDir(dir, func(p string, _ fs.DirEntry, _ error) error {
+		return os.Chtimes(p, old, old)
+	})
 	g := NewGuard()
 	g.ProtectNamed(filepath.Join(dir, "claude"), "Claude Code scratchpad")
 	g.ProtectNamed(filepath.Join(dir, "nest", "keep"), "Kept")
@@ -278,6 +278,111 @@ func TestClearKeepsProtectedItems(t *testing.T) {
 		_, err := os.Stat(f)
 		if exists := err == nil; exists != survive {
 			t.Errorf("%s exists=%v, want %v", f, exists, survive)
+		}
+	}
+}
+
+func TestClearKeepsFoldersWithFreshContents(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-72 * time.Hour)
+	stale := filepath.Join(dir, "stale", "f.dat")
+	live := filepath.Join(dir, "live", "deep", "session.log")
+	for _, f := range []string{stale, live} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Every folder looks old; only the file deep inside "live" is fresh.
+	for _, p := range []string{stale, filepath.Join(dir, "stale"), filepath.Join(dir, "live"), filepath.Join(dir, "live", "deep")} {
+		_ = os.Chtimes(p, old, old)
+	}
+	if got := ClearableSize(dir, 24*time.Hour); got != 100 {
+		t.Fatalf("ClearableSize = %d, want 100 (live folder kept)", got)
+	}
+	freed, _, err := clearDir(context.Background(), dir, 24*time.Hour, nil, os.RemoveAll)
+	if err != nil || freed != 100 {
+		t.Fatalf("clearDir = %d, %v", freed, err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatal("a folder with fresh contents was cleared")
+	}
+	if _, err := os.Stat(stale); err == nil {
+		t.Fatal("stale folder survived")
+	}
+}
+
+func TestExecutorRejectsUnknownCommands(t *testing.T) {
+	e, _ := newTestExecutor(t)
+	ran := false
+	e.Run = func(context.Context, []string) error { ran = true; return nil }
+	p := New("t", "t")
+	p.AddCommand([]string{"go", "version"}, 0, "", "")
+	rep := e.Apply(context.Background(), p, []int{1}, nil)
+	if ran || rep.Skipped != 1 {
+		t.Fatalf("unvetted command ran=%v rep=%+v", ran, rep)
+	}
+	e.AllowCommand = func(a []string) bool { return len(a) == 2 && a[1] == "version" }
+	p2 := New("t", "t")
+	p2.AddCommand([]string{"go", "version"}, 0, "", "")
+	if rep := e.Apply(context.Background(), p2, []int{1}, nil); !ran || rep.OK != 1 {
+		t.Fatalf("allowed command did not run: %+v", rep)
+	}
+}
+
+func TestKeeperMustSurvive(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.bin")
+	b := filepath.Join(dir, "b.bin")
+	for _, f := range []string{a, b} {
+		if err := os.WriteFile(f, make([]byte, 50), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := New("t", "t")
+	act, err := p.AddPath(NewGuard(), KindTrash, b, "dup", "d", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act.Keep = a
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	e, trashed := newTestExecutor(t)
+	rep := e.Apply(context.Background(), p, []int{1}, nil)
+	if rep.Skipped != 1 || len(*trashed) != 0 {
+		t.Fatalf("trashed the last copy: %+v", rep)
+	}
+}
+
+func TestRetrashAfterUndoIsRestorable(t *testing.T) {
+	j := &Journal{Path: filepath.Join(t.TempDir(), "j.jsonl")}
+	rec := &trash.Record{Original: "x", TrashedPath: "y"}
+	for _, e := range []Entry{
+		{PlanID: "p", ActionID: 1, Kind: KindTrash, OK: true, Trash: rec},
+		{PlanID: "p", ActionID: 1, Restored: true},
+		{PlanID: "p", ActionID: 1, Kind: KindTrash, OK: true, Trash: rec},
+	} {
+		if err := j.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := j.Restorable("")
+	if err != nil || len(r) != 1 {
+		t.Fatalf("restorable = %v %v", r, err)
+	}
+}
+
+func TestValidateRejectsTamperedPlans(t *testing.T) {
+	for _, p := range []*Plan{
+		{Actions: []Action{{ID: 1, Kind: "format-disk"}}},
+		{Actions: []Action{{ID: 1, Kind: KindDelete, Path: "relative\\path"}}},
+		{Actions: []Action{{ID: 1, Kind: KindEmptyTrash}, {ID: 1, Kind: KindEmptyTrash}}},
+	} {
+		if err := p.Validate(); err == nil {
+			t.Errorf("Validate accepted %+v", p.Actions)
 		}
 	}
 }

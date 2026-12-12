@@ -82,7 +82,11 @@ func (o *OpenAI) Chat(ctx context.Context, req Request, onText func(string)) (*R
 		return nil, wrapErr("openai", errString(streamErr))
 	}
 	if final.Status == "failed" {
-		return nil, wrapErr("openai", errString(final.Error.Message))
+		msg := final.Error.Message
+		if msg == "" {
+			msg = "the response failed without an error message"
+		}
+		return nil, wrapErr("openai", errString(msg))
 	}
 
 	out := Message{Role: RoleAssistant, Provider: "openai"}
@@ -111,7 +115,12 @@ func (o *OpenAI) Chat(ctx context.Context, req Request, onText func(string)) (*R
 		out.Native = native
 	}
 	if final.Status == "incomplete" && stop != StopToolUse {
-		stop = StopMaxTokens
+		switch final.IncompleteDetails.Reason {
+		case "content_filter":
+			stop = StopRefusal
+		default:
+			stop = StopMaxTokens
+		}
 	}
 	return &Response{Message: out, StopReason: stop,
 		Usage: Usage{InputTokens: final.Usage.InputTokens, OutputTokens: final.Usage.OutputTokens}}, nil

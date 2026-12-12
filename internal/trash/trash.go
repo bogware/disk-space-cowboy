@@ -18,6 +18,9 @@ type Record struct {
 	TrashedPath string `json:"trashed_path,omitempty"`
 	MetaPath    string `json:"meta_path,omitempty"`
 	Method      string `json:"method"`
+	// Unverified is set when the item left its place but its trash entry
+	// could not be found, so it may have been deleted permanently.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // ErrUnsupported is returned when the item cannot be moved to a trash on this
@@ -50,7 +53,7 @@ func Restore(r Record) error {
 	if err := os.MkdirAll(filepath.Dir(r.Original), 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(r.TrashedPath, r.Original); err != nil {
+	if err := renameNoReplace(r.TrashedPath, r.Original); err != nil {
 		return fmt.Errorf("restore %s: %w", r.Original, err)
 	}
 	if r.MetaPath != "" {

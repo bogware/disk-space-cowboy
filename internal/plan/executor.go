@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/trash"
@@ -31,6 +32,9 @@ type Report struct {
 	OK      int      `json:"ok"`
 	Failed  int      `json:"failed"`
 	Skipped int      `json:"skipped"`
+	// Trashed is the part of Freed that went to the OS trash, which still
+	// takes space until the trash is emptied.
+	Trashed int64 `json:"trashed"`
 }
 
 // Executor carries out approved actions. Its function fields exist so tests
@@ -42,6 +46,10 @@ type Executor struct {
 	Remove     func(path string) error
 	Run        func(ctx context.Context, argv []string) error
 	EmptyTrash func() error
+	// AllowCommand vets a command action's argv at run time. Commands are
+	// only ever produced by compiled-in detectors; this rejects anything else
+	// (for example a plan file edited on disk). nil rejects every command.
+	AllowCommand func(argv []string) bool
 	// AfterChange is called once after any action succeeded (e.g. to clear caches).
 	AfterChange func()
 }
@@ -71,10 +79,20 @@ func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress 
 			continue
 		}
 		var r Result
-		if err := ctx.Err(); err != nil {
+		switch {
+		case a.Done:
+			r = Result{ActionID: a.ID, Skipped: true, Error: "already done"}
+		case ctx.Err() != nil:
 			r = Result{ActionID: a.ID, Skipped: true, Error: "cancelled"}
-		} else {
+		default:
 			r = e.applyOne(ctx, a)
+		}
+		if r.OK {
+			for i := range p.Actions {
+				if p.Actions[i].ID == a.ID {
+					p.Actions[i].Done = true
+				}
+			}
 		}
 		switch {
 		case r.OK:
@@ -85,12 +103,22 @@ func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress 
 		default:
 			rep.Failed++
 		}
+		if r.OK && r.Trash != nil {
+			rep.Trashed += r.Freed
+		}
 		rep.Results = append(rep.Results, r)
 		if e.Journal != nil && !r.Skipped {
-			_ = e.Journal.Append(Entry{
+			if err := e.Journal.Append(Entry{
 				Time: time.Now(), PlanID: p.ID, ActionID: a.ID, Kind: a.Kind, Path: a.Path,
 				Command: a.Command, Size: a.Size, OK: r.OK, Error: r.Error, Trash: r.Trash,
-			})
+			}); err != nil {
+				note := "not recorded in the journal (" + err.Error() + ")"
+				if a.Kind == KindTrash {
+					note += "; restore it from the trash by hand"
+				}
+				r.Error = strings.TrimPrefix(r.Error+"; "+note, "; ")
+				rep.Results[len(rep.Results)-1] = r
+			}
 		}
 		if progress != nil {
 			progress(a, r)
@@ -127,6 +155,9 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 				return r
 			}
 			r.Trash = &rec
+			if rec.Unverified {
+				r.Error = "left its folder, but no Recycle Bin entry was found; it may have been deleted permanently"
+			}
 		} else if err := e.Remove(a.Path); err != nil {
 			r.Error = err.Error()
 			return r
@@ -141,6 +172,9 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 		}
 		freed, busy, err := clearDir(ctx, a.Path, a.OlderThan, e.Guard, e.Remove)
 		r.Freed = freed
+		if err == nil && ctx.Err() != nil {
+			err = fmt.Errorf("interrupted after freeing %d bytes", freed)
+		}
 		switch {
 		case err != nil:
 			r.Error = err.Error()
@@ -153,6 +187,11 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 	case KindCommand:
 		if len(a.Command) == 0 {
 			r.Error = "empty command"
+			return r
+		}
+		if e.AllowCommand == nil || !e.AllowCommand(a.Command) {
+			r.Skipped = true
+			r.Error = "not one of dscowboy's built-in cleanup commands; refusing to run it"
 			return r
 		}
 		if _, err := exec.LookPath(a.Command[0]); err != nil {
@@ -179,9 +218,9 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 	return r
 }
 
-// clearDir removes entries of dir (older than olderThan when > 0). Entries
-// that cannot be removed (in use, permission) are counted, not fatal. Entries
-// the guard protects are kept; directories holding one are cleared around it.
+// clearDir removes entries of dir that clearable allows. Entries that cannot
+// be removed (in use, permission) are counted, not fatal. Entries the guard
+// protects are kept; directories holding one are cleared around it.
 func clearDir(ctx context.Context, dir string, olderThan time.Duration, g *Guard, remove func(string) error) (freed int64, busy int, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -200,18 +239,15 @@ func clearDir(ctx context.Context, dir string, olderThan time.Duration, g *Guard
 		if ierr != nil {
 			continue
 		}
-		if info.IsDir() && g.Shelters(p) {
+		if info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && g.Shelters(p) {
 			f, b, _ := clearDir(ctx, p, olderThan, g, remove)
 			freed += f
 			busy += b
 			continue
 		}
-		if olderThan > 0 && info.ModTime().After(cut) {
+		ok, size := clearable(p, info, olderThan, cut)
+		if !ok {
 			continue
-		}
-		size := info.Size()
-		if info.IsDir() {
-			size = DirSize(p)
 		}
 		if rerr := remove(p); rerr != nil {
 			busy++
@@ -254,6 +290,22 @@ func (e *Executor) validatePath(a Action) error {
 		if !fp.IsDir && (info.Size() != fp.Size || !info.ModTime().Equal(fp.ModTime)) {
 			return ErrChanged
 		}
+		// A folder's time changes when entries are added or removed in it.
+		if fp.IsDir && a.Kind != KindClear && !fp.ModTime.IsZero() && !info.ModTime().Equal(fp.ModTime) {
+			return ErrChanged
+		}
+	}
+	if a.Keep != "" {
+		keep, err := os.Stat(a.Keep)
+		if err != nil {
+			return fmt.Errorf("the copy being kept (%s) is gone; re-plan", a.Keep)
+		}
+		if keep.Size() != info.Size() {
+			return fmt.Errorf("the copy being kept (%s) changed; re-plan", a.Keep)
+		}
+		if os.SameFile(keep, info) {
+			return fmt.Errorf("%s and the copy being kept are the same file", a.Path)
+		}
 	}
 	return nil
 }
@@ -262,6 +314,12 @@ func runCommand(ctx context.Context, argv []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// Outside any project (a go.mod could otherwise pull a toolchain), never
+	// waiting on input, and not held open by a lingering child.
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	cmd.Stdin = nil
+	cmd.WaitDelay = 5 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {

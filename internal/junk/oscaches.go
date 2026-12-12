@@ -68,7 +68,7 @@ func windowsCaches(c *Context) []Finding {
 var macCoveredCaches = map[string]bool{
 	"google": true, "firefox": true, "microsoft edge": true, "bravesoftware": true, "chromium": true,
 	"vivaldi": true, "com.operasoftware.opera": true, "homebrew": true, "yarn": true, "pip": true,
-	"composer": true, "ms-playwright": true,
+	"composer": true, "ms-playwright": true, "go-build": true,
 }
 
 func macCaches(c *Context) []Finding {

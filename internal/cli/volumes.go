@@ -73,6 +73,9 @@ func renderVolumes(app *App, vols []volumes.Volume) {
 
 func outlook(v volumes.Volume) string {
 	f := v.Forecast
+	if v.Total > 0 && float64(v.Free)/float64(v.Total) < 0.01 {
+		return ui.Paint(ui.S.Bad, "full")
+	}
 	if f == nil {
 		return ui.Paint(ui.S.Muted, "gathering data")
 	}

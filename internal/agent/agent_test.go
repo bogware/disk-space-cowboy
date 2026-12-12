@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +23,15 @@ import (
 type fakeProvider struct {
 	script []llm.Response
 	reqs   []llm.Request
+	name   string
 }
 
-func (f *fakeProvider) Name() string  { return "fake" }
+func (f *fakeProvider) Name() string {
+	if f.name != "" {
+		return f.name
+	}
+	return "fake"
+}
 func (f *fakeProvider) Model() string { return "fake-1" }
 func (f *fakeProvider) Chat(_ context.Context, req llm.Request, onText func(string)) (*llm.Response, error) {
 	f.reqs = append(f.reqs, req)
@@ -308,5 +315,85 @@ func TestRedactorFull(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	if r.Path(home) != home || r.Text(home) != home {
 		t.Error("full privacy should not change paths")
+	}
+}
+
+func TestStrictRedactsPathsInProse(t *testing.T) {
+	r := NewRedactor(config.PrivacyStrict)
+	var msg string
+	if runtime.GOOS == "windows" {
+		msg = `refusing: D:\Clients\Acme Corp\taxes.xlsx contains protected location D:\Clients`
+	} else {
+		msg = "open /srv/clients/acme/taxes.xlsx: permission denied"
+	}
+	got := r.Text(msg)
+	if strings.Contains(got, "Acme") || strings.Contains(got, "acme") || strings.Contains(got, "taxes") {
+		t.Fatalf("strict prose leaked a path: %q", got)
+	}
+	if !strings.Contains(got, "@p") {
+		t.Fatalf("no handle in %q", got)
+	}
+	if back := r.Reveal(got); !strings.Contains(back, "taxes.xlsx") {
+		t.Fatalf("Reveal did not restore: %q", back)
+	}
+}
+
+func TestUsernameMaskedOnlyAsWholeWord(t *testing.T) {
+	r := NewRedactor(config.PrivacyStandard)
+	r.user = "dev"
+	r.home = ""
+	got := r.Text("devtools docker#1 /home/dev/x and dev")
+	if got != "devtools docker#1 /home/<user>/x and <user>" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRevealStreamJoinsSplitHandles(t *testing.T) {
+	r := NewRedactor(config.PrivacyStrict)
+	r.Restore([]string{"/a/first", "/a/second", "/a/third", "/a/4", "/a/5", "/a/6", "/a/7", "/a/8", "/a/9", "/a/10", "/a/11", "/a/twelve.mp4"})
+	var out strings.Builder
+	s := &RevealStream{R: r, W: &out}
+	for _, c := range []string{"see @p1", "2[.mp4] and @", "p2 done"} {
+		s.Write(c)
+	}
+	s.Flush()
+	if got := out.String(); got != "see /a/twelve.mp4 and /a/second done" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSwitchingProviderOrTighteningPrivacyResetsHistory(t *testing.T) {
+	a := New(&fakeProvider{name: "ollama"}, NewRedactor(config.PrivacyFull), Deps{}, ui.PersonaOff, 1000)
+	a.History = []llm.Message{llm.UserText("hi")}
+	a.HistoryProvider, a.HistoryPrivacy = "ollama", config.PrivacyFull
+	if a.SetProvider(&fakeProvider{name: "ollama"}, NewRedactor(config.PrivacyFull)) {
+		t.Error("same provider and privacy reset the history")
+	}
+	if !a.SetProvider(&fakeProvider{name: "ollama"}, NewRedactor(config.PrivacyStrict)) || len(a.History) != 0 {
+		t.Error("tightening privacy kept less-redacted history")
+	}
+	a.History = []llm.Message{llm.UserText("hi")}
+	a.HistoryProvider, a.HistoryPrivacy = "ollama", config.PrivacyStrict
+	if !a.SetProvider(&fakeProvider{name: "anthropic"}, NewRedactor(config.PrivacyStrict)) {
+		t.Error("switching provider replayed history to a new provider")
+	}
+}
+
+func TestOldToolResultsAreTrimmed(t *testing.T) {
+	big := strings.Repeat("x", 10_000)
+	h := []llm.Message{
+		llm.UserText("turn 1"),
+		{Role: llm.RoleUser, Parts: []llm.Part{{Type: llm.PartToolResult, ToolCallID: "a", Text: big}}},
+		llm.UserText("turn 2"),
+		{Role: llm.RoleUser, Parts: []llm.Part{{Type: llm.PartToolResult, ToolCallID: "b", Text: big}}},
+		llm.UserText("turn 3"),
+		{Role: llm.RoleUser, Parts: []llm.Part{{Type: llm.PartToolResult, ToolCallID: "c", Text: big}}},
+	}
+	trimOldToolResults(h, 2)
+	if len(h[1].Parts[0].Text) >= len(big) {
+		t.Error("oldest tool result not trimmed")
+	}
+	if h[3].Parts[0].Text != big || h[5].Parts[0].Text != big {
+		t.Error("recent tool results were trimmed")
 	}
 }

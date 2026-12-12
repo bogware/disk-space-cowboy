@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -36,6 +37,13 @@ path:<dir> to prefer copies inside a folder.`,
 			if err != nil {
 				return err
 			}
+			if strings.HasPrefix(keep, "path:") {
+				dir, err := expandPath(strings.TrimPrefix(keep, "path:"))
+				if err != nil {
+					return err
+				}
+				keep = "path:" + dir
+			}
 			rule, err := dupes.ParseKeep(keep)
 			if err != nil {
 				return err
@@ -57,7 +65,8 @@ path:<dir> to prefer copies inside a folder.`,
 				return fmt.Sprintf("Looking for duplicates: %s, %s files, %s hashed", prog.Stage.Load(),
 					ui.Count(prog.Files.Load()), ui.Count(prog.Hashed.Load()))
 			})
-			res, err := dupes.Find(cmd.Context(), dupes.Options{Roots: roots, MinSize: min, Exclude: exclude, Progress: prog})
+			res, err := dupes.Find(cmd.Context(), dupes.Options{Roots: roots, MinSize: min,
+				Exclude: append(append([]string(nil), app.Cfg.Scan.Exclude...), exclude...), Progress: prog})
 			sp.Stop()
 			if err != nil {
 				return err
@@ -112,6 +121,9 @@ func renderDupes(app *App, res *dupes.Result, count int) {
 	}
 	fmt.Fprintf(app.Out, "\n%s in %d duplicate group(s) across %s files %s\n", ui.Paint(ui.S.Size, ui.Bytes(res.Wasted)+" wasted"),
 		len(res.Groups), ui.Count(res.Scanned), ui.Paint(ui.S.Muted, "("+res.Duration.Round(time.Millisecond).String()+")"))
+	if res.Aliases > 0 {
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%d hard-linked name(s) left out: they share storage, so removing one frees nothing.", res.Aliases)))
+	}
 	fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "Next: re-run with --plan to review trashing the extra copies."))
 	app.say(ui.Flavor(app.Persona, "dupes-found", ui.Bytes(res.Wasted)))
 }

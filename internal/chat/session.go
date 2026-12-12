@@ -16,12 +16,14 @@ import (
 
 // Session is a saved conversation. It stays on this machine.
 type Session struct {
-	ID       string        `json:"id"`
-	Created  time.Time     `json:"created"`
-	Updated  time.Time     `json:"updated"`
-	Title    string        `json:"title"`
-	Provider string        `json:"provider"`
-	Model    string        `json:"model"`
+	ID       string    `json:"id"`
+	Created  time.Time `json:"created"`
+	Updated  time.Time `json:"updated"`
+	Title    string    `json:"title"`
+	Provider string    `json:"provider"`
+	Model    string    `json:"model"`
+	// Privacy is the least strict level the messages were sent under.
+	Privacy  string        `json:"privacy,omitempty"`
 	Messages []llm.Message `json:"messages"`
 	// Handles persists strict-privacy path handles so they stay valid on resume.
 	Handles []string  `json:"handles,omitempty"`

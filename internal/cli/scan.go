@@ -79,7 +79,11 @@ func (app *App) scanFooter(res *scan.Result, cached bool) {
 	fmt.Fprintf(app.Out, "\n%s in %s files, %s folders %s\n", ui.Paint(ui.S.Size, ui.Bytes(res.TotalSize)),
 		ui.Count(res.Files), ui.Count(res.Dirs), ui.Paint(ui.S.Muted, "("+src+")"))
 	if res.Errors > 0 {
-		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%s item(s) could not be read (permissions); totals may be low.", ui.Count(res.Errors))))
+		msg := fmt.Sprintf("%s item(s) could not be read; totals may be low.", ui.Count(res.Errors))
+		if len(res.ErrorSamples) > 0 {
+			msg += " First: " + ui.Sanitize(res.ErrorSamples[0])
+		}
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, msg))
 	}
 	if len(res.Skipped) > 0 {
 		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%d other filesystem(s) skipped; use --all-filesystems to include them.", len(res.Skipped))))

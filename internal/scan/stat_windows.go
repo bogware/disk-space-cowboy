@@ -49,3 +49,11 @@ func CloudOnly(info fs.FileInfo) bool {
 	}
 	return d.FileAttributes&(fileAttributeOffline|fileAttributeRecallOnOpen|fileAttributeRecallOnDataAccess) != 0
 }
+
+// HasData reports whether an entry that SkipEntry let through holds file
+// content: a regular file, or (on Windows) a non-directory reparse point such
+// as a hydrated OneDrive file, which Go reports as irregular.
+func HasData(info fs.FileInfo) bool {
+	t := info.Mode().Type()
+	return t == 0 || t == fs.ModeIrregular
+}

@@ -99,6 +99,7 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 		age  time.Time
 	}
 	var hits []hit
+	seenHit := map[string]bool{}
 	for _, root := range c.Roots {
 		root, err := filepath.Abs(root)
 		if err != nil {
@@ -121,8 +122,16 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 				return fs.SkipDir
 			}
 			name := d.Name()
+			// Never reach into app bundles: deleting caches inside a signed
+			// .app breaks its code signature.
+			if strings.HasSuffix(strings.ToLower(name), ".app") || strings.HasSuffix(strings.ToLower(name), ".framework") {
+				return fs.SkipDir
+			}
 			if r := matchArtifact(filepath.Dir(p), name); r != nil {
-				hits = append(hits, hit{p, r, projectAge(filepath.Dir(p), r)})
+				if !seenHit[strings.ToLower(p)] { // overlapping --root values
+					seenHit[strings.ToLower(p)] = true
+					hits = append(hits, hit{p, r, projectAge(filepath.Dir(p), r)})
+				}
 				return fs.SkipDir
 			}
 			if name == ".git" || name == ".hg" || name == ".svn" || name == "$RECYCLE.BIN" {
@@ -133,6 +142,7 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 	}
 
 	out := make([]Finding, len(hits))
+	const activeProjectDays = 14
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i, h := range hits {
@@ -142,17 +152,22 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			note := h.rule.note
+			safety := h.rule.safety
 			if !h.age.IsZero() {
 				days := int(time.Since(h.age).Hours() / 24)
-				if days >= 1 {
-					if note != "" {
-						note += "; "
-					}
+				if note != "" {
+					note += "; "
+				}
+				if days < activeProjectDays {
+					// Rebuilding costs the person time right now.
+					safety = Review
+					note += "project in active use"
+				} else {
 					note += "project untouched for " + strconv.Itoa(days) + " days"
 				}
 			}
 			out[i] = Finding{Name: h.rule.label, Path: h.path, Kind: plan.KindDelete,
-				Size: plan.DirSize(h.path), Safety: h.rule.safety, Note: strings.TrimSpace(note)}
+				Size: plan.DirSize(h.path), Safety: safety, Note: strings.TrimSpace(note)}
 		}(i, h)
 	}
 	wg.Wait()

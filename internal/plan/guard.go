@@ -55,12 +55,71 @@ func NewGuard(extraTrees ...string) *Guard {
 		g.trees = append(g.trees, "/bin", "/sbin", "/usr", "/etc", "/boot", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/sys", "/dev", "/run", "/snap")
 		g.exact = append(g.exact, "/home", "/root", "/var", "/opt", "/srv", "/mnt", "/media", "/tmp", "/var/tmp")
 	}
+	if home != "" {
+		// App data folders are fine to act inside, never as a whole.
+		g.exact = append(g.exact, filepath.Join(home, "AppData"), filepath.Join(home, "AppData", "Local"),
+			filepath.Join(home, "AppData", "Roaming"), filepath.Join(home, "Library"), filepath.Join(home, ".config"),
+			filepath.Join(home, ".local"), filepath.Join(home, ".local", "share"))
+	}
 	for _, t := range extraTrees {
 		if t = strings.TrimSpace(t); t != "" {
 			g.trees = append(g.trees, expandHome(t, home))
 		}
 	}
+	g.exact = withResolved(g.exact)
+	g.trees = withResolved(g.trees)
 	return g
+}
+
+// withResolved appends the OS-resolved form of each entry (symlinked or
+// junctioned parents, /tmp -> /private/tmp on macOS) so either spelling matches.
+func withResolved(paths []string) []string {
+	out := append([]string(nil), paths...)
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if r, err := realPath(p); err == nil && !samePath(r, p) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Canonical returns path with its parent folders resolved by the OS
+// (junctions, symlinked folders, 8.3 short names and letter case on Windows),
+// keeping the final element as given so a link itself is acted on, not its
+// target. It falls back to the cleaned absolute path.
+func Canonical(path string) string {
+	p := filepath.Clean(path)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	dir, base := filepath.Split(p)
+	if base == "" {
+		return p
+	}
+	if r, err := realPath(dir); err == nil {
+		p = filepath.Join(r, base)
+	}
+	if info, err := os.Lstat(p); err == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		// Not a link: resolving it fully only expands a short name or fixes case.
+		if r, err := realPath(p); err == nil {
+			p = r
+		}
+	}
+	return p
+}
+
+// aliases lists the spellings of path the guard must check: as given and
+// canonical.
+func aliases(path string) []string {
+	p := filepath.Clean(path)
+	c := Canonical(p)
+	if samePath(c, p) {
+		return []string{p}
+	}
+	return []string{p, c}
 }
 
 // ProtectTree adds a directory tree to the guard (e.g. dscowboy's own state dir).
@@ -144,9 +203,18 @@ func (g *Guard) Label(path string) string {
 	return ""
 }
 
-// Check returns an error if path must not be modified.
+// Check returns an error if path must not be modified. Every spelling of the
+// path is checked, so a junction or short name can't reach a protected place.
 func (g *Guard) Check(path string) error {
-	p := filepath.Clean(path)
+	for _, p := range aliases(path) {
+		if err := g.check(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *Guard) check(p string) error {
 	if isRoot(p) {
 		return fmt.Errorf("refusing to touch a filesystem root: %s", p)
 	}
@@ -180,7 +248,20 @@ func (g *Guard) Check(path string) error {
 // Protected trees inside dir do not block a clear: the clear skips them (see
 // Covered and Shelters).
 func (g *Guard) CheckContents(dir string) error {
-	p := filepath.Clean(dir)
+	all := aliases(dir)
+	// A clear acts on what the folder resolves to, link or not.
+	if r, err := realPath(dir); err == nil {
+		all = append(all, r)
+	}
+	for _, p := range all {
+		if err := g.checkContents(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *Guard) checkContents(p string) error {
 	if isRoot(p) {
 		return fmt.Errorf("refusing to touch a filesystem root: %s", p)
 	}

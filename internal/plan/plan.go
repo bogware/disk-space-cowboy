@@ -48,6 +48,11 @@ type Action struct {
 	Fingerprint *Fingerprint `json:"fingerprint,omitempty"`
 	// OlderThan limits a clear action to entries not modified within this window.
 	OlderThan time.Duration `json:"older_than_ns,omitempty"`
+	// Keep is the copy that must survive when this action removes a
+	// duplicate; the executor refuses if it is gone or is the same file.
+	Keep string `json:"keep,omitempty"`
+	// Done marks an action that already ran successfully.
+	Done bool `json:"done,omitempty"`
 }
 
 // Describe returns a one-line description of what the action does.
@@ -101,6 +106,19 @@ func New(title, source string) *Plan {
 	}
 }
 
+// Remaining returns a copy of p holding only actions that have not run yet.
+// Action IDs are kept, so approvals map back to p.
+func (p *Plan) Remaining() *Plan {
+	cp := *p
+	cp.Actions = nil
+	for _, a := range p.Actions {
+		if !a.Done {
+			cp.Actions = append(cp.Actions, a)
+		}
+	}
+	return &cp
+}
+
 // TotalSize sums the expected reclaimable bytes.
 func (p *Plan) TotalSize() int64 {
 	var n int64
@@ -126,11 +144,7 @@ func (p *Plan) AddPath(g *Guard, kind Kind, path, reason, category string, size 
 	if kind != KindTrash && kind != KindDelete {
 		return nil, fmt.Errorf("AddPath: kind must be trash or delete")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	abs = filepath.Clean(abs)
+	abs := Canonical(path)
 	if err := g.Check(abs); err != nil {
 		return nil, err
 	}
@@ -165,11 +179,7 @@ func (p *Plan) AddPath(g *Guard, kind Kind, path, reason, category string, size 
 // AddClear appends an action deleting the contents of dir (entries older than
 // olderThan when > 0) while keeping dir itself.
 func (p *Plan) AddClear(g *Guard, dir, reason, category string, olderThan time.Duration, size int64) (*Action, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	abs = filepath.Clean(abs)
+	abs := Canonical(dir)
 	if err := g.CheckContents(abs); err != nil {
 		return nil, err
 	}
@@ -181,6 +191,9 @@ func (p *Plan) AddClear(g *Guard, dir, reason, category string, olderThan time.D
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return nil, err
+	}
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, fmt.Errorf("%s is a link; clear the folder it points to instead", abs)
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", abs)
@@ -214,30 +227,80 @@ func ClearableSizeGuarded(dir string, olderThan time.Duration, g *Guard) int64 {
 		if g.Covered(p) {
 			continue
 		}
-		info, err := e.Info()
+		info, err := os.Lstat(p)
 		if err != nil {
 			continue
 		}
-		isDir := info.IsDir() && info.Mode()&os.ModeSymlink == 0
-		if isDir && g.Shelters(p) {
+		if info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && g.Shelters(p) {
 			total += ClearableSizeGuarded(p, olderThan, g)
 			continue
 		}
-		if olderThan > 0 && info.ModTime().After(cut) {
-			continue
-		}
-		if isDir {
-			total += DirSize(p)
-		} else if info.Mode().IsRegular() {
-			total += info.Size()
+		if ok, size := clearable(p, info, olderThan, cut); ok {
+			total += size
 		}
 	}
 	return total
 }
 
+// clearable decides whether a clear may remove the entry p, and its size.
+// It keeps anything modified within olderThan (for folders: anything inside
+// them), sockets, pipes and devices (live IPC endpoints such as ssh-agent or
+// tmux), Windows junctions and other reparse points, and items owned by
+// another user.
+func clearable(p string, info os.FileInfo, olderThan time.Duration, cut time.Time) (bool, int64) {
+	m := info.Mode()
+	switch {
+	case m&os.ModeSymlink != 0:
+		// The link itself, never its target.
+		return olderThan <= 0 || !info.ModTime().After(cut), 0
+	case m&(os.ModeSocket|os.ModeNamedPipe|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0:
+		return false, 0
+	}
+	if ownedByOther(info) {
+		return false, 0
+	}
+	if olderThan > 0 && info.ModTime().After(cut) {
+		return false, 0
+	}
+	if !info.IsDir() {
+		return true, info.Size()
+	}
+	var size int64
+	ok := true
+	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if olderThan > 0 && fi.ModTime().After(cut) {
+			ok = false
+			return filepath.SkipAll
+		}
+		mm := fi.Mode()
+		if mm&(os.ModeSocket|os.ModeNamedPipe|os.ModeDevice|os.ModeCharDevice) != 0 || ownedByOther(fi) {
+			ok = false
+			return filepath.SkipAll
+		}
+		if t := mm.Type(); t == 0 || t == fs.ModeIrregular {
+			size += fi.Size()
+		}
+		return nil
+	})
+	return ok, size
+}
+
 func roundDur(d time.Duration) string {
+	if d >= 24*time.Hour && d%(24*time.Hour) == 0 {
+		if d == 24*time.Hour {
+			return "1 day"
+		}
+		return fmt.Sprintf("%d days", int(d.Hours()/24))
+	}
 	if d >= 48*time.Hour {
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
+		return fmt.Sprintf("%d days", int(d.Hours()/24))
 	}
 	return d.Round(time.Hour).String()
 }
@@ -276,7 +339,10 @@ func DirSize(dir string) int64 {
 		if err != nil {
 			return nil
 		}
-		if d.Type().IsRegular() {
+		// Regular files, plus non-directory reparse points such as hydrated
+		// OneDrive files (Go reports those as irregular; links are skipped
+		// because WalkDir does not descend into them and they have no size).
+		if t := d.Type(); t == 0 || t == fs.ModeIrregular {
 			if info, e := d.Info(); e == nil {
 				total += info.Size()
 			}

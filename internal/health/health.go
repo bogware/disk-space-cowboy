@@ -179,7 +179,8 @@ func smartctlDisks(ctx context.Context, run Runner) ([]Disk, bool, error) {
 	var disks []Disk
 	denied := false
 	for _, d := range sc.Devices {
-		args := []string{"-a", "--json"}
+		// -n standby: don't spin up a sleeping disk just to read it.
+		args := []string{"-a", "--json", "-n", "standby,0"}
 		if d.Type != "" {
 			args = append(args, "-d", d.Type)
 		}
@@ -193,7 +194,14 @@ func smartctlDisks(ctx context.Context, run Runner) ([]Disk, bool, error) {
 			denied = true
 			continue
 		}
-		disks = append(disks, fromSmart(d.Name, sd))
+		if sd.SmartStatus == nil && sd.ModelName == "" && sd.Smartctl.ExitStatus == 0 {
+			disks = append(disks, Disk{Device: d.Name, Source: "smartctl", Status: StatusUnknown,
+				Notes: []string{"asleep (standby); not woken up to check it"}})
+			continue
+		}
+		dk := fromSmart(d.Name, sd)
+		smartExitNotes(&dk, sd.Smartctl.ExitStatus)
+		disks = append(disks, dk)
 	}
 	return disks, denied, nil
 }
@@ -258,6 +266,28 @@ func fromSmart(name string, sd smartDevice) Disk {
 	}
 	grade(&d)
 	return d
+}
+
+// smartExitNotes reads the findings smartctl reports only in its exit status.
+func smartExitNotes(d *Disk, status int) {
+	warn := func(msg string) {
+		d.Notes = append(d.Notes, msg)
+		if d.Status != StatusFailing {
+			d.Status = StatusWarning
+		}
+	}
+	if status&0x10 != 0 {
+		warn("a pre-failure attribute is at or below its threshold")
+	}
+	if status&0x20 != 0 {
+		warn("an attribute was at or below its threshold in the past")
+	}
+	if status&0x40 != 0 {
+		warn("the drive's error log has errors")
+	}
+	if status&0x80 != 0 {
+		warn("the drive's self-test log reports errors")
+	}
 }
 
 // grade downgrades status based on warning signs.
