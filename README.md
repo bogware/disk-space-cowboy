@@ -1,5 +1,9 @@
 # Disk Space Cowboy
 
+[![CI](https://github.com/bogware/disk-space-cowboy/actions/workflows/ci.yml/badge.svg)](https://github.com/bogware/disk-space-cowboy/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/bogware/disk-space-cowboy.svg)](https://pkg.go.dev/github.com/bogware/disk-space-cowboy)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 **Save time by saving space.**
 
 `dscowboy` finds wasted space (duplicate files, caches, temp files, forgotten build
@@ -11,6 +15,9 @@ clear.
 Nothing is ever changed without your say-so. Every change starts as a plan, and you
 approve it before anything runs. Files go to your OS trash by default, and
 `dscowboy undo` brings them back.
+
+> **Status:** pre-1.0. The safety model is stable and tested on Windows, macOS and
+> Linux; commands and output may still change. Feedback and bug reports are welcome.
 
 ```text
 $ dscowboy junk
@@ -116,10 +123,27 @@ Global flags: `--json` (machine-readable output; no prompts, no persona),
    from a script. The AI can only *propose* plans; it can't approve or run them.
 3. **Execute.** Each action is checked again just before it runs. The path must
    still exist, its fingerprint must be unchanged, and it must not be protected.
-   Symlinks and junctions are never followed. If one action fails, the rest still
-   run.
+   Symlinks and junctions are never followed, and removing one removes only the
+   link. A duplicate is trashed only while the copy being kept is still there.
+   If one action fails, the rest still run, and re-applying the plan offers only
+   what's left.
 4. **Journal.** Everything that runs is logged. `dscowboy undo` restores trashed
-   items, and `dscowboy history` shows the log.
+   items (never over a file that has since taken their place), and
+   `dscowboy history` shows the log.
+
+A few details that matter when a tool deletes files for a living:
+
+- **Paths are checked in every spelling.** Junctions, symlinked folders, Windows
+  short names (`PROGRA~1`) and `C:\Documents and Settings` all resolve to the real
+  location before the protection check, so an alias can't reach a protected folder.
+- **"Older than" means the whole folder.** An age-limited cleanup removes a folder
+  only if nothing inside it is newer. Sockets, pipes, links and other users' files
+  are skipped, so running sessions (tmux, ssh-agent, open apps) aren't broken.
+- **The approval screen can't be spoofed.** Control and bidi characters in file
+  names are shown escaped, shortened rows are printed in full, and text written by
+  the AI is labelled as such. Keys typed before the prompt appears are discarded.
+- **Saved plans are checked.** A plan file is validated when loaded, expires after
+  7 days, and is refused if someone edited a command into it.
 
 | Action | Effect | Undo |
 |---|---|---|
@@ -158,8 +182,8 @@ dscowboy clean --include claude-sessions      # one run only: offers transcripts
 dscowboy never elevates itself. When something needs Administrator or root
 access, it tells you what was skipped and gives you the command to run yourself.
 
-**Exit codes:** `0` ok · `1` error · `2` usage · `3` partial success · `4` declined
-or needs approval · `130` interrupted. In `--json` mode, or when no terminal is
+**Exit codes:** `0` ok · `1` error · `2` usage · `3` partial success · `4` declined,
+cancelled or needs approval · `130` interrupted. In `--json` mode, or when no terminal is
 attached, a change command saves its plan and prints it. You can apply the plan
 later with `dscowboy plan apply <id>`.
 
@@ -196,6 +220,11 @@ there. Slash commands:
 | `bedrock` | `anthropic.claude-sonnet-5-5` | Your AWS credentials (profile, environment, SSO or `AWS_BEARER_TOKEN_BEDROCK`) plus a region |
 | `ollama` | `qwen3:8b` | None. Runs locally; honors `OLLAMA_HOST` |
 
+Small local models are fine for `--explain`. For `chat` and `ask`, where Doc has
+to choose and call tools, a larger model (roughly 14B and up) or a cloud provider
+gives much more reliable answers. Whatever the model, it can only propose plans;
+you still approve every change.
+
 ```sh
 dscowboy providers                                  # what's configured
 dscowboy providers test openai                      # send a tiny test prompt
@@ -210,17 +239,20 @@ never written to the config file.
 
 ### Privacy
 
-Each provider has a privacy level. Cloud providers default to `standard`, and Ollama
-defaults to `full`.
+Each provider has a privacy level. Cloud providers default to `standard`. Ollama
+defaults to `full` when it runs on this machine, and to `standard` for a remote
+host or an Ollama cloud model.
 
 | Level | What the model sees |
 |---|---|
 | `full` | Real paths and metadata. |
 | `standard` | Your home folder appears as `~` and your username as `<user>`. |
-| `strict` | Every path becomes an opaque handle like `@p12[.mp4]`. Handles are mapped back to real paths only on your machine. |
+| `strict` | Every path becomes an opaque handle like `@p12[.mp4]`, including paths in error messages and in what you type. Handles are mapped back to real paths only on your machine. |
 
 At every level, file contents are never read or sent, and disk serial numbers are
-never sent. Use `/prompt` in chat or `ask --show-prompt` to check exactly what was
+never sent. Switching provider, or tightening privacy, mid-chat starts a fresh
+conversation, so earlier messages are never re-sent somewhere new or with less
+redaction. Use `/prompt` in chat or `ask --show-prompt` to check exactly what was
 sent. Refusals and replies cut off at the token limit are reported plainly; dscowboy
 doesn't silently retry on a different model.
 
@@ -261,7 +293,13 @@ Chat sessions and plans stay on your machine.
 go build ./...
 go vet ./...
 go test ./...
+golangci-lint run ./...
 ```
+
+CI runs the tests on Windows, macOS and Linux (with the race detector on macOS and
+Linux), gofmt, golangci-lint and govulncheck, and cross-compiles for six targets.
+An opt-in test exercises the real OS trash on Windows and macOS:
+`DSCOWBOY_TEST_REAL_TRASH=1 go test ./internal/plan -run RealTrash`.
 
 For design notes, see [docs/DESIGN.md](docs/DESIGN.md). Plans for later releases
 are in [ROADMAP.md](ROADMAP.md), and contribution guidelines in

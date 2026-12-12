@@ -32,23 +32,34 @@ All mutations follow **Plan → Approve → Execute → Journal**.
 1. **Plan.** Any destructive intent — from a CLI command or from the AI agent —
    becomes a `Plan`: a list of concrete `Action`s with path, measured size,
    reason, reversibility, and a fingerprint (size + mtime) captured at planning
-   time. Plans are persisted to the state dir.
+   time. Paths are stored in canonical form (see *Aliases* below). Plans are
+   persisted to the state dir and validated when loaded (known kinds, unique
+   IDs, absolute paths); `plan apply` refuses plans older than 7 days and plans
+   holding a command dscowboy never writes.
 2. **Approve.** A human approves all, some (`1-3,7`), or none, on an interactive
    TTY. There is **no `--yes`**. A plan cannot be applied from a non-TTY.
-   The LLM can *propose* plans; it can never approve or execute them.
+   The LLM can *propose* plans; it can never approve or execute them. Keys typed
+   before the prompt appears are discarded; Ctrl-C or EOF cancels. Every string
+   on the approval screen is stripped of control and bidi characters, and
+   shortened rows are repeated in full.
 3. **Execute.** Each action is re-validated before running: path still exists,
    fingerprint unchanged, not a protected path, symlinks never followed
-   (the link itself is acted on). Failures are per-action, never fatal to the batch.
+   (the link itself is acted on). A duplicate is trashed only while its kept
+   copy still exists with the same size and is not the same file. Commands must
+   match the built-in allowlist exactly. Failures are per-action, never fatal to
+   the batch; actions that ran are marked done so re-applying a plan offers only
+   the rest.
 4. **Journal.** Every executed action is appended to the journal with enough
-   information to undo it. `dscowboy undo` restores trashed items.
+   information to undo it. `dscowboy undo` restores trashed items, never
+   overwriting a file that has since taken their place.
 
 ### Action kinds
 
 | Kind | Effect | Reversible |
 |---|---|---|
-| `trash` | Move to the OS trash (Recycle Bin / Trash / XDG Trash). Default for deletes. | Yes (`dscowboy undo`, or the OS's own restore) |
+| `trash` | Move to the OS trash (Recycle Bin / Trash / XDG Trash). Default for deletes. Refused on Windows removable drives, which have no Recycle Bin. | Yes (`dscowboy undo`, or the OS's own restore) |
 | `delete` | Permanent removal. Only offered for regenerable caches where trashing makes no sense, and always labelled irreversible. | No |
-| `clear` | Delete a cache or temp directory's *contents* (optionally only entries older than N days), keeping the directory itself. Files in use are skipped. | No |
+| `clear` | Delete a cache or temp directory's *contents* (optionally only entries older than N days), keeping the directory itself. A folder counts as old only if nothing inside it is newer; sockets, pipes, links, other users' files and files in use are skipped. | No |
 | `command` | Run a fixed, built-in cleanup command (e.g. `docker system prune -f`, `go clean -cache`). Argv comes from compiled-in detectors only — never from model output. | No |
 | `empty-trash` | Empty the OS trash (per volume on Windows). | No |
 
@@ -71,6 +82,17 @@ directories that hold one (`Guard.Covered` / `Guard.Shelters`). Junk findings
 that a protection covers entirely are reported separately as protected, never
 offered. `trash`/`delete` of a path inside or containing a protected tree is
 refused as before.
+
+### Aliases
+
+One folder can have many spellings: junctions and symlinked parents,
+`C:\Documents and Settings`, 8.3 short names (`PROGRA~1`), letter case,
+macOS `/var` → `/private/var`. The guard checks every path both as given and
+as resolved by the OS (`GetFinalPathNameByHandle` on Windows, `EvalSymlinks`
+elsewhere, which on Go 1.23+ no longer resolves Windows junctions). Protected
+entries are stored in both forms too, including entries that don't exist yet.
+The final element of a path is never resolved when it is itself a link, so
+removing a link removes only the link.
 
 ### Privileges
 
@@ -155,18 +177,30 @@ Manual tool-use loop (needed for HITL gating). Read-only tools run freely:
 `find_junk`, `find_duplicates`, `disk_health`, `list_plans`.
 One mutating tool, `propose_plan`, which **builds a Plan from paths or junk
 finding IDs, measures sizes itself, and hands it to the human approval gate**.
-The tool result tells the model what the human decided and what happened.
+Paths the model names always become `trash` actions; permanent deletes and
+commands come only from detector findings. The tool result tells the model
+what the human decided and what happened.
+
+Tool results older than the last two user turns are trimmed so long chats stay
+within the context window; Anthropic requests cache the conversation prefix.
+Ollama requests set `num_ctx` (32k) so the system prompt is never silently
+dropped, and a stream that ends without its final chunk is an error.
 
 ### Privacy (per provider)
 
 `privacy: strict | standard | full` per provider. Defaults: cloud = `standard`,
-`ollama` = `full`.
+`ollama` = `full` only when its host is loopback and the model is not a cloud
+model; otherwise `standard`.
 
 | Level | What the model sees |
 |---|---|
 | `full` | Real paths and metadata. |
-| `standard` | Home directory → `~`, username masked anywhere it appears. |
-| `strict` | Every path becomes an opaque handle like `@p12[.mp4]` or `@p7[node_modules]`; the agent maps handles back locally. |
+| `standard` | Home directory → `~`, username masked as a whole word or path segment. |
+| `strict` | Every path becomes an opaque handle like `@p12[.mp4]` or `@p7[node_modules]`, in tool output and in free text (errors, notes, the user's own messages); the agent maps handles back locally, also across streamed chunks. |
+
+A conversation is never replayed to a different provider, or under a stricter
+level than it was sent with: switching (or resuming a session that way) starts
+a fresh conversation.
 
 File *contents* are never sent at any level. Device serial numbers are never sent
 to cloud providers. `/prompt` in chat and `--show-prompt` on `ask` print exactly
