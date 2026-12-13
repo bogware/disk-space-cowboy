@@ -4,6 +4,15 @@ project_name: dscowboy
 before:
   hooks:
     - go mod tidy
+    # Windows version resource and application manifest for dscowboy.exe.
+    - >-
+      go run github.com/tc-hib/go-winres@v0.3.3 simply
+      --arch amd64,arm64 --out cmd/dscowboy/rsrc --manifest cli
+      --product-name "Disk Space Cowboy" --file-description "Disk Space Cowboy"
+      --product-version {{ .Major }}.{{ .Minor }}.{{ .Patch }}.0
+      --file-version {{ .Major }}.{{ .Minor }}.{{ .Patch }}.0
+      --copyright "Copyright 2026 bogware. Apache License 2.0."
+      --original-filename dscowboy.exe
 
 builds:
   - id: dscowboy

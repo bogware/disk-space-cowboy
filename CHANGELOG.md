@@ -3,6 +3,13 @@
 All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-12
+
+### Changed
+- The Windows `dscowboy.exe` now carries standard version information (product
+  name, description, version and copyright) and an application manifest.
+- Release builds compile one platform at a time.
+
 ## [0.5.0] - 2026-12-12
 
 First public release.
@@ -60,4 +67,5 @@ First public release.
 - Binaries for Windows, macOS and Linux (amd64 and arm64), Homebrew
   (`brew install --cask bogware/tap/dscowboy`) and Scoop.
 
+[0.5.1]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.5.1
 [0.5.0]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.5.0
