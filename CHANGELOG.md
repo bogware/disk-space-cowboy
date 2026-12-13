@@ -8,7 +8,6 @@ All notable changes are documented here. This project follows
 ### Changed
 - The Windows `dscowboy.exe` now carries standard version information (product
   name, description, version and copyright) and an application manifest.
-- Release builds compile one platform at a time.
 
 ## [0.5.0] - 2026-12-12
 
