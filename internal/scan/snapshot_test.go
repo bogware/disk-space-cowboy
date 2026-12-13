@@ -172,7 +172,9 @@ func TestBaselineSinceAndThinning(t *testing.T) {
 	snaps := &Snapshots{Dir: t.TempDir()}
 	root := filepath.FromSlash("/r")
 	opts := Options{Root: root}
-	now := time.Now()
+	// Midday, so the two scans 3 days ago always fall on the same local day.
+	y, m, d := time.Now().Date()
+	now := time.Date(y, m, d, 12, 0, 0, 0, time.Local)
 	ages := []time.Duration{100 * 24 * time.Hour, 10 * 24 * time.Hour, 3 * 24 * time.Hour,
 		3*24*time.Hour + time.Hour, 3 * time.Hour, 2 * time.Hour}
 	for _, a := range ages {
