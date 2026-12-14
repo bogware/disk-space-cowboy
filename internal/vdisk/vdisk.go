@@ -8,6 +8,7 @@ package vdisk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +50,9 @@ type Distro struct {
 // Env is what Find needs from the system; DefaultEnv wires the real one.
 type Env struct {
 	LocalAppData string
+	// AppData is the roaming %APPDATA%, where Docker Desktop keeps its
+	// settings, including a disk location moved off the default.
+	AppData string
 	// Distros lists registered WSL distributions.
 	Distros func() ([]Distro, error)
 	// Running lists the distributions running now.
@@ -58,13 +62,47 @@ type Env struct {
 	Stat func(string) (os.FileInfo, error)
 }
 
-// dockerFiles are Docker Desktop's disks under %LOCALAPPDATA%, newest
+// dockerFiles are Docker Desktop's disks inside its WSL data folder, newest
 // layout first. Older versions registered some as WSL distributions too.
 var dockerFiles = []struct{ rel, name string }{
-	{"Docker/wsl/disk/docker_data.vhdx", "Docker Desktop data"},
-	{"Docker/wsl/data/ext4.vhdx", "Docker Desktop data"},
-	{"Docker/wsl/main/ext4.vhdx", "Docker Desktop"},
-	{"Docker/wsl/distro/ext4.vhdx", "Docker Desktop"},
+	{"disk/docker_data.vhdx", "Docker Desktop data"},
+	{"data/ext4.vhdx", "Docker Desktop data"},
+	{"main/ext4.vhdx", "Docker Desktop"},
+	{"distro/ext4.vhdx", "Docker Desktop"},
+}
+
+// dockerSettings are Docker Desktop's settings files under %APPDATA% and the
+// key each uses for a disk location chosen in Settings > Resources > Advanced.
+var dockerSettings = []struct{ rel, key string }{
+	{"Docker/settings-store.json", "CustomWslDistroDir"},
+	{"Docker/settings.json", "customWslDistroDir"}, // before Docker Desktop 4.34
+}
+
+// DockerWSLDirs returns the folders that can hold Docker Desktop's disks: the
+// location set in its settings first, then the default under localAppData,
+// where a disk left behind by a failed move can still take space.
+func DockerWSLDirs(localAppData, appData string) []string {
+	var dirs []string
+	if appData != "" {
+		for _, s := range dockerSettings {
+			data, err := os.ReadFile(filepath.Join(appData, filepath.FromSlash(s.rel)))
+			if err != nil {
+				continue
+			}
+			var m map[string]any
+			if json.Unmarshal(data, &m) != nil {
+				continue
+			}
+			if dir, _ := m[s.key].(string); dir != "" && filepath.IsAbs(dir) {
+				dirs = append(dirs, filepath.Clean(dir))
+				break
+			}
+		}
+	}
+	if localAppData != "" {
+		dirs = append(dirs, filepath.Join(localAppData, "Docker", "wsl"))
+	}
+	return dirs
 }
 
 // Find lists the virtual disks it can see, largest first.
@@ -108,9 +146,9 @@ func Find(ctx context.Context, env Env) ([]Disk, error) {
 			add(d.Name, kind, filepath.Join(cleanBase(d.BasePath), vhd))
 		}
 	}
-	if env.LocalAppData != "" {
+	for _, dir := range DockerWSLDirs(env.LocalAppData, env.AppData) {
 		for _, f := range dockerFiles {
-			add(f.name, "docker", filepath.Join(env.LocalAppData, filepath.FromSlash(f.rel)))
+			add(f.name, "docker", filepath.Join(dir, filepath.FromSlash(f.rel)))
 		}
 	}
 	if len(out) > 0 && env.Running != nil {
@@ -162,9 +200,10 @@ func DiskpartScript(path string) string {
 // Steps explains how to compact disks by hand.
 func Steps(disks []Disk) []string {
 	steps := []string{
-		"Optional, and where most of the win comes from: free space inside first. For Docker, `docker system prune` " +
+		"Optional, and where most of the win comes from: free space inside first. For Docker, `docker system prune --all` " +
 			"(dscowboy clean docker does this). Inside a distribution, delete what you don't need, then run `sudo fstrim -av`.",
-		"Quit Docker Desktop if it is running, then run `wsl --shutdown`.",
+		"Quit Docker Desktop if it is running (from its tray icon or with `docker desktop stop`; closing the window only hides it), " +
+			"then run `wsl --shutdown`.",
 		"Open a terminal as Administrator and run `diskpart`, then for each disk:",
 	}
 	for _, d := range disks {

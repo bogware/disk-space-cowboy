@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,6 +312,36 @@ func TestClearKeepsFoldersWithFreshContents(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); err == nil {
 		t.Fatal("stale folder survived")
+	}
+}
+
+func TestCommandErrorSaysWhatHappened(t *testing.T) {
+	exit1 := errors.New("exit status 1")
+	live := context.Background()
+
+	// A plain failure keeps the tool's own message, UTF-16 from wsl.exe included.
+	utf16 := []byte{0xff, 0xfe, 'n', 0, 'o', 0, ' ', 0, 'W', 0, 'S', 0, 'L', 0}
+	if got := commandError(live, live, exit1, utf16, time.Minute).Error(); got != "exit status 1: no WSL" {
+		t.Errorf("plain failure = %q", got)
+	}
+
+	// Ctrl+C: the user should see that, not "exit status 1:".
+	parent, cancel := context.WithCancel(live)
+	cancel()
+	if got := commandError(parent, parent, exit1, nil, time.Minute).Error(); got != "interrupted before it finished" {
+		t.Errorf("interrupted = %q", got)
+	}
+
+	// A hang hit the time limit.
+	cctx, cancel2 := context.WithTimeout(live, time.Nanosecond)
+	defer cancel2()
+	<-cctx.Done()
+	if got := commandError(live, cctx, exit1, nil, 3*time.Minute).Error(); !strings.Contains(got, "did not finish within 3m0s") {
+		t.Errorf("timeout = %q", got)
+	}
+
+	if commandTimeout([]string{"wsl", "--shutdown"}) >= commandTimeout([]string{"go", "clean", "-cache"}) {
+		t.Error("wsl --shutdown should get a shorter time limit")
 	}
 }
 

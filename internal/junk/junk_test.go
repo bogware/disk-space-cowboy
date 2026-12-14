@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +65,8 @@ func TestUnknownDetector(t *testing.T) {
 }
 
 func TestParseDockerSize(t *testing.T) {
-	cases := map[string]int64{"1.2GB (40%)": 1_200_000_000, "512MB": 512_000_000, "0B": 0, "35.5kB (100%)": 35_500}
+	cases := map[string]int64{"1.2GB (40%)": 1_200_000_000, "512MB": 512_000_000, "0B": 0, "35.5kB (100%)": 35_500,
+		"20.77GB": 20_770_000_000}
 	for in, want := range cases {
 		if got := parseDockerSize(in); got != want {
 			t.Errorf("parseDockerSize(%q) = %d, want %d", in, got, want)
@@ -154,11 +156,46 @@ func TestDockerSkipsUnresponsiveEngine(t *testing.T) {
 	}
 	start := time.Now()
 	fs, err := findDocker(c)
-	if err != nil || len(fs) != 0 {
-		t.Fatalf("findings %v err %v", fs, err)
+	// A stopped engine is reported (it may hold a lot), but only as advice.
+	if err != nil || len(fs) != 1 || fs[0].Actionable() || !strings.Contains(fs[0].Name, "not running") {
+		t.Fatalf("findings %+v err %v", fs, err)
 	}
 	if time.Since(start) > dockerProbeTimeout+2*time.Second || len(calls) != 1 {
 		t.Fatalf("waited %v, calls %v", time.Since(start), calls)
+	}
+}
+
+func TestDockerPruneMatchesReportedSize(t *testing.T) {
+	c := DefaultContext(context.Background())
+	c.LookPath = func(string) (string, error) { return "docker", nil }
+	c.Output = func(_ context.Context, _ string, args ...string) (string, error) {
+		if args[0] == "version" {
+			return "29.0.0", nil
+		}
+		return `{"Type":"Images","Reclaimable":"31.6GB (84%)"}
+{"Type":"Containers","Reclaimable":"292.2kB (100%)"}
+{"Type":"Local Volumes","Reclaimable":"37.04GB (90%)"}
+{"Type":"Build Cache","Reclaimable":"20.77GB"}`, nil
+	}
+	fs, err := findDocker(c)
+	if err != nil || len(fs) != 2 {
+		t.Fatalf("findings %+v err %v", fs, err)
+	}
+	prune, vols := fs[0], fs[1]
+	// The size counts every unused image and all build cache, which only
+	// prune --all removes; without it most of the reported space stayed.
+	if !slices.Equal(prune.Command, []string{"docker", "system", "prune", "--all", "--force"}) ||
+		prune.Size != 31_600_000_000+292_200+20_770_000_000 {
+		t.Fatalf("prune = %+v", prune)
+	}
+	if vols.Actionable() || vols.Size != 37_040_000_000 || !strings.Contains(vols.Advice, "docker volume") {
+		t.Fatalf("volumes must be reported as advice only: %+v", vols)
+	}
+	if !KnownCommand(prune.Command) || !KnownCommand([]string{"docker", "system", "prune", "--force"}) {
+		t.Fatal("the new and the 0.5 prune commands must both be allowed")
+	}
+	if KnownCommand([]string{"docker", "volume", "prune", "--all", "--force"}) {
+		t.Fatal("dscowboy must never run a volume prune")
 	}
 }
 

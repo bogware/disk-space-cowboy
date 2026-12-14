@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,12 +29,19 @@ var (
 	cmdGoCleanModcache = []string{"go", "clean", "-modcache"}
 	cmdBrewCleanup     = []string{"brew", "cleanup", "--prune=all"}
 	cmdSimctlDelete    = []string{"xcrun", "simctl", "delete", "unavailable"}
-	cmdDockerPrune     = []string{"docker", "system", "prune", "--force"}
-	cmdCondaClean      = []string{"conda", "clean", "--all", "--yes"}
+	// --all matches what `docker system df` counts as reclaimable: every
+	// unused image and all build cache, not only dangling ones.
+	cmdDockerPrune = []string{"docker", "system", "prune", "--all", "--force"}
+	// cmdDockerPruneV05 is what 0.5 wrote; plans saved by it stay valid.
+	cmdDockerPruneV05 = []string{"docker", "system", "prune", "--force"}
+	cmdCondaClean     = []string{"conda", "clean", "--all", "--yes"}
 	// CmdWSLShutdown stops WSL so its virtual disks can be compacted.
 	CmdWSLShutdown = []string{"wsl", "--shutdown"}
-	knownCommands  = [][]string{cmdGoCleanCache, cmdGoCleanModcache, cmdBrewCleanup, cmdSimctlDelete, cmdDockerPrune,
-		cmdCondaClean, CmdWSLShutdown}
+	// CmdDockerDesktopStop quits Docker Desktop (closing its window only hides
+	// it) so its virtual disks are released for compacting.
+	CmdDockerDesktopStop = []string{"docker", "desktop", "stop", "--timeout", "180"}
+	knownCommands        = [][]string{cmdGoCleanCache, cmdGoCleanModcache, cmdBrewCleanup, cmdSimctlDelete, cmdDockerPrune,
+		cmdDockerPruneV05, cmdCondaClean, CmdWSLShutdown, CmdDockerDesktopStop}
 )
 
 // KnownCommand reports whether argv is exactly one of the built-in commands.
@@ -414,7 +422,7 @@ func parseDockerSize(s string) int64 {
 		return 0
 	}
 	mult := map[string]float64{"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12, "PB": 1e15}[m[2]]
-	return int64(v * mult)
+	return int64(math.Round(v * mult)) // 20.77 * 1e9 is 20769999999.999996
 }
 
 // dockerProbeTimeout bounds the "is the engine up?" check.
@@ -430,13 +438,16 @@ func findDocker(c *Context) ([]Finding, error) {
 	_, perr := c.Output(probe, "docker", "version", "--format", "{{.Server.Version}}")
 	cancel()
 	if perr != nil {
-		return nil, nil // engine not running or not answering
+		// Say so rather than report nothing: an engine that is merely stopped
+		// can still be sitting on tens of gigabytes.
+		return []Finding{{Name: "Docker (engine not running, so not measured)", Safety: Review,
+			Advice: "start Docker, then run dscowboy junk docker"}}, nil
 	}
 	out, err := c.Output(c.Ctx, "docker", "system", "df", "--format", "{{json .}}")
 	if err != nil || out == "" {
-		return nil, nil // daemon not running: nothing to report
+		return nil, nil // daemon stopped between the two calls: nothing to report
 	}
-	var total int64
+	var total, volumes int64
 	var parts []string
 	for _, line := range strings.Split(out, "\n") {
 		var row struct {
@@ -446,20 +457,29 @@ func findDocker(c *Context) ([]Finding, error) {
 		if json.Unmarshal([]byte(line), &row) != nil {
 			continue
 		}
+		n := parseDockerSize(row.Reclaimable)
 		if strings.EqualFold(row.Type, "Local Volumes") {
-			continue // system prune does not remove volumes
+			volumes = n // system prune does not remove volumes
+			continue
 		}
-		if n := parseDockerSize(row.Reclaimable); n > 0 {
+		if n > 0 {
 			total += n
 			parts = append(parts, row.Type)
 		}
 	}
-	if total == 0 {
-		return nil, nil
+	var fs []Finding
+	if total > 0 {
+		fs = append(fs, Finding{Name: "Docker reclaimable data", Kind: plan.KindCommand,
+			Command: cmdDockerPrune, Size: total, Safety: Review,
+			Note: "removes stopped containers, unused images (pulled again when needed), unused networks and build cache (" +
+				strings.Join(parts, ", ") + "); volumes are kept"})
 	}
-	return []Finding{{Name: "Docker reclaimable data", Kind: plan.KindCommand,
-		Command: cmdDockerPrune, Size: total, Safety: Review,
-		Note: "removes stopped containers, dangling images, unused networks, build cache (" + strings.Join(parts, ", ") + "); volumes are kept"}}, nil
+	if volumes > 0 {
+		// Unused volumes are often databases, so dscowboy never removes them.
+		fs = append(fs, Finding{Name: "Docker volumes no container uses (may hold databases)", Size: volumes, Safety: Review,
+			Advice: "docker volume ls --filter dangling=true; remove one with docker volume rm <name>, or all of them with docker volume prune --all"})
+	}
+	return fs, nil
 }
 
 var downloadExts = map[string]bool{

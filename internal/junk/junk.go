@@ -256,7 +256,11 @@ func AddToPlan(p *plan.Plan, g *plan.Guard, findings []Finding, useTrash bool) [
 	var errs []error
 	for _, f := range findings {
 		if f.Advice != "" {
-			p.Notes = append(p.Notes, fmt.Sprintf("%s (%s): run `%s` yourself", f.Name, f.Path, f.Advice))
+			where := ""
+			if f.Path != "" {
+				where = " (" + f.Path + ")"
+			}
+			p.Notes = append(p.Notes, fmt.Sprintf("%s%s: run `%s` yourself", f.Name, where, f.Advice))
 			continue
 		}
 		reason := f.Name

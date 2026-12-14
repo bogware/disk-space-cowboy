@@ -117,3 +117,15 @@ func TestCacheRoundTrip(t *testing.T) {
 		t.Fatal("cache not cleared")
 	}
 }
+
+func TestCategoryKnowsHardDiskImages(t *testing.T) {
+	// Emulator and VM hard disk images were reported as "other".
+	for _, ext := range []string{".hdd", ".hda", ".chd", ".iso", ".vhdx"} {
+		if got := Category(ext); got != "disk image" {
+			t.Errorf("Category(%q) = %q, want disk image", ext, got)
+		}
+	}
+	if Category(".nope") != "other" {
+		t.Error("unknown extensions should be other")
+	}
+}

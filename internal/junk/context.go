@@ -25,7 +25,7 @@ func DefaultContext(ctx context.Context) *Context {
 	}
 	if vdisk.Supported {
 		c.VDisks = func(ctx context.Context) ([]vdisk.Disk, error) {
-			return vdisk.Find(ctx, vdisk.DefaultEnv(c.localAppData()))
+			return vdisk.Find(ctx, vdisk.DefaultEnv(c.localAppData(), c.roamingAppData()))
 		}
 	}
 	return c
@@ -58,6 +58,14 @@ func (c *Context) localAppData() string {
 		return v
 	}
 	return filepath.Join(c.Home, "AppData", "Local")
+}
+
+// roamingAppData returns %APPDATA% on Windows.
+func (c *Context) roamingAppData() string {
+	if v := c.Getenv("APPDATA"); v != "" {
+		return v
+	}
+	return filepath.Join(c.Home, "AppData", "Roaming")
 }
 
 // xdgCache returns $XDG_CACHE_HOME or ~/.cache.

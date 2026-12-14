@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -22,8 +23,34 @@ import (
 const Supported = true
 
 // DefaultEnv reads the real registry and runs wsl.exe.
-func DefaultEnv(localAppData string) Env {
-	return Env{LocalAppData: localAppData, Distros: registeredDistros, Running: runningDistros, Used: usedBytes}
+func DefaultEnv(localAppData, appData string) Env {
+	return Env{LocalAppData: localAppData, AppData: appData, Distros: registeredDistros, Running: runningDistros, Used: usedBytes}
+}
+
+// dockerDesktopProcesses are the processes that keep Docker Desktop's disks
+// open. Closing the Docker Desktop window leaves them running in the tray.
+var dockerDesktopProcesses = []string{"Docker Desktop.exe", "com.docker.backend.exe"}
+
+// DockerDesktopRunning reports whether Docker Desktop is running for any
+// user. It looks at processes because `docker desktop status` can report
+// "stopped" while the app and its engine are up.
+func DockerDesktopRunning() bool {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = windows.CloseHandle(snap) }()
+	var e windows.ProcessEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		name := windows.UTF16ToString(e.ExeFile[:])
+		for _, p := range dockerDesktopProcesses {
+			if strings.EqualFold(name, p) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func registeredDistros() ([]Distro, error) {

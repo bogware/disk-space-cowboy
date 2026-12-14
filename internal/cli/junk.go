@@ -148,7 +148,11 @@ func renderJunk(app *App, rep *junk.Report) {
 	if len(advice) > 0 {
 		fmt.Fprintln(app.Out, "\n"+ui.Paint(ui.S.Header, "Needs you (dscowboy won't touch these itself)"))
 		for _, f := range advice {
-			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", ui.Bytes(f.Size), f.Name, ui.Paint(ui.S.Accent, f.Advice))
+			size := "?" // not measured, e.g. Docker while its engine is stopped
+			if f.Size > 0 {
+				size = ui.Bytes(f.Size)
+			}
+			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", size, f.Name, ui.Paint(ui.S.Accent, f.Advice))
 		}
 	}
 	renderProtected(app, rep)

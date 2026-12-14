@@ -3,6 +3,26 @@
 All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Docker: the cleanup step now runs `docker system prune --all`, so it frees
+  the unused images `junk` counted as reclaimable (plans saved by 0.5 still
+  run). When the engine isn't running, `junk` says so instead of reporting
+  nothing; unused volumes are listed under "Needs you" with the commands to
+  remove them, and are never deleted automatically. Reported sizes are no
+  longer rounded down a byte.
+- Docker Desktop disks moved to another drive (Settings > Resources > Disk
+  image location) are found by `vdisks` and `junk wsl-disks`.
+- `vdisks compact` stops Docker Desktop first (`docker desktop stop`) when it
+  is running, because closing its window only hides it and its disk stays in
+  use. `wsl` commands stop after 3 minutes instead of 30, and a failed or
+  interrupted command says what happened, with WSL's own message.
+- Volumes whose usage moves by less than 1 MB a day read "stable" instead of
+  "shrinking 0 B/day".
+- `--help` for `--diff` and `--include` no longer shows a stray argument name.
+- Hard disk images (`.hdd`, `.hda`, `.chd`) are counted as disk images.
+
 ## [0.5.1] - 2026-12-12
 
 ### Changed
