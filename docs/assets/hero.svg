@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="title desc">
+  <title id="title">Disk Space Cowboy</title>
+  <desc id="desc">Find wasted disk space and get it back safely. A drive bar shows used space, reclaimable space and free space.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#11161d"/>
+      <stop offset="1" stop-color="#1a1410"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.86" cy="0.2" r="0.6">
+      <stop offset="0" stop-color="#f5a524" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#f5a524" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="stripes" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="10" height="10" fill="#f5a524"/>
+      <rect width="4" height="10" fill="#ffc35c"/>
+    </pattern>
+    <clipPath id="bar"><rect x="700" y="178" width="500" height="34" rx="8"/></clipPath>
+  </defs>
+  <style>
+    .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace; }
+  </style>
+
+  <rect width="1280" height="400" rx="20" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="20" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="1279" height="399" rx="19.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- Left: name and promise -->
+  <g class="sans">
+    <rect x="72" y="76" width="118" height="30" rx="15" fill="#f5a524" fill-opacity="0.14" stroke="#f5a524" stroke-opacity="0.5"/>
+    <text x="131" y="96" text-anchor="middle" class="mono" font-size="15" fill="#f5c46b">dscowboy</text>
+    <text x="72" y="174" font-size="58" font-weight="700" fill="#f3f4f6" letter-spacing="-1">Disk Space Cowboy</text>
+    <text x="72" y="222" font-size="26" fill="#f5a524" font-weight="600">Find wasted space. Get it back safely.</text>
+    <text x="72" y="266" font-size="18" fill="#9aa4b2">Duplicates, caches, build output and stale giants,</text>
+    <text x="72" y="292" font-size="18" fill="#9aa4b2">with every change planned, approved and undoable.</text>
+  </g>
+  <g class="mono" font-size="16">
+    <rect x="72" y="320" width="392" height="40" rx="8" fill="#0b0f14" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="92" y="346" fill="#3fb950">$</text>
+    <text x="112" y="346" fill="#e6edf3">dscowboy junk &amp;&amp; dscowboy clean</text>
+  </g>
+
+  <!-- Right: a drive, before and after -->
+  <g class="sans">
+    <rect x="672" y="70" width="556" height="268" rx="16" fill="#0b0f14" fill-opacity="0.7" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="700" y="112" font-size="15" fill="#9aa4b2" letter-spacing="1.5">BEFORE</text>
+    <text x="1200" y="112" font-size="15" fill="#9aa4b2" text-anchor="end">94% full</text>
+    <g clip-path="url(#bar)" transform="translate(0,-48)">
+      <rect x="700" y="178" width="500" height="34" fill="#1f2630"/>
+      <rect x="700" y="178" width="330" height="34" fill="#4b5563"/>
+      <rect x="1030" y="178" width="140" height="34" fill="url(#stripes)"/>
+    </g>
+
+    <text x="700" y="226" font-size="15" fill="#9aa4b2" letter-spacing="1.5">AFTER</text>
+    <text x="1200" y="226" font-size="15" fill="#9aa4b2" text-anchor="end">66% full</text>
+    <g clip-path="url(#bar)" transform="translate(0,66)">
+      <rect x="700" y="178" width="500" height="34" fill="#1f2630"/>
+      <rect x="700" y="178" width="330" height="34" fill="#4b5563"/>
+    </g>
+
+    <g font-size="14" fill="#c9d1d9">
+      <rect x="700" y="298" width="14" height="14" rx="3" fill="#4b5563"/>
+      <text x="722" y="310">Your files</text>
+      <rect x="820" y="298" width="14" height="14" rx="3" fill="url(#stripes)"/>
+      <text x="842" y="310">Reclaimable junk</text>
+      <rect x="990" y="298" width="14" height="14" rx="3" fill="#1f2630" stroke="#ffffff" stroke-opacity="0.25"/>
+      <text x="1012" y="310">Free</text>
+    </g>
+  </g>
+</svg>

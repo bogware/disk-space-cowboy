@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="270" viewBox="0 0 1100 270" role="img" aria-labelledby="title desc">
+  <title id="title">The safety model</title>
+  <desc id="desc">Every change goes through four steps: plan, approve, execute and journal. Trashed items can be restored with dscowboy undo.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#6e7681"/>
+    </marker>
+  </defs>
+  <style>
+    .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace; }
+    .box { fill: #161b22; stroke: #30363d; }
+    .num { font-size: 13px; font-weight: 700; fill: #0d1117; }
+    .h { font-size: 21px; font-weight: 700; fill: #f3f4f6; }
+    .p { font-size: 14px; fill: #9aa4b2; }
+  </style>
+  <rect width="1100" height="270" rx="16" fill="#0d1117"/>
+  <rect x="0.5" y="0.5" width="1099" height="269" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <g class="sans">
+    <!-- 1 Plan -->
+    <rect class="box" x="32" y="40" width="226" height="150" rx="12"/>
+    <circle cx="60" cy="72" r="14" fill="#f5a524"/><text x="60" y="77" text-anchor="middle" class="num">1</text>
+    <text x="84" y="79" class="h">Plan</text>
+    <text x="52" y="116" class="p">A numbered list of actions,</text>
+    <text x="52" y="138" class="p">each with a path, measured</text>
+    <text x="52" y="160" class="p">size, reason and fingerprint.</text>
+
+    <!-- 2 Approve -->
+    <rect class="box" x="298" y="40" width="226" height="150" rx="12"/>
+    <circle cx="326" cy="72" r="14" fill="#f5a524"/><text x="326" y="77" text-anchor="middle" class="num">2</text>
+    <text x="350" y="79" class="h">Approve</text>
+    <text x="318" y="116" class="p">You pick all, some or none,</text>
+    <text x="318" y="138" class="p">at a real terminal. No --yes.</text>
+    <text x="318" y="160" class="p">The AI can only propose.</text>
+
+    <!-- 3 Execute -->
+    <rect class="box" x="564" y="40" width="226" height="150" rx="12"/>
+    <circle cx="592" cy="72" r="14" fill="#f5a524"/><text x="592" y="77" text-anchor="middle" class="num">3</text>
+    <text x="616" y="79" class="h">Execute</text>
+    <text x="584" y="116" class="p">Each action is re-checked:</text>
+    <text x="584" y="138" class="p">unchanged, unprotected,</text>
+    <text x="584" y="160" class="p">links never followed.</text>
+
+    <!-- 4 Journal -->
+    <rect class="box" x="830" y="40" width="238" height="150" rx="12"/>
+    <circle cx="858" cy="72" r="14" fill="#3fb950"/><text x="858" y="77" text-anchor="middle" class="num">4</text>
+    <text x="882" y="79" class="h">Journal</text>
+    <text x="850" y="116" class="p">Everything that ran is logged.</text>
+    <text x="850" y="138" class="p">Files go to the OS trash</text>
+    <text x="850" y="160" class="p">by default.</text>
+
+    <g stroke="#6e7681" stroke-width="2" fill="none" marker-end="url(#arrow)">
+      <line x1="262" y1="115" x2="294" y2="115"/>
+      <line x1="528" y1="115" x2="560" y2="115"/>
+      <line x1="794" y1="115" x2="826" y2="115"/>
+    </g>
+    <path d="M949 194 V226 H612" stroke="#3fb950" stroke-width="2" fill="none" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+    <text x="600" y="231" text-anchor="end"><tspan class="mono" font-size="15" fill="#3fb950">dscowboy undo</tspan><tspan class="p" dx="10">restores anything a plan trashed</tspan></text>
+  </g>
+</svg>
