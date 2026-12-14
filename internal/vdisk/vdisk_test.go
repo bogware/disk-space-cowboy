@@ -2,6 +2,7 @@ package vdisk
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,46 @@ func TestFindListsWSLAndDockerDisks(t *testing.T) {
 	}
 	if disks[2].Running {
 		t.Fatal("Custom is not running")
+	}
+}
+
+func TestFindFollowsMovedDockerDisk(t *testing.T) {
+	dir := t.TempDir()
+	la := filepath.Join(dir, "LocalAppData")
+	appData := filepath.Join(dir, "AppData")
+	moved := filepath.Join(dir, "D", "Docker2", "DockerDesktopWSL")
+	sized(t, filepath.Join(moved, "disk", "docker_data.vhdx"), 4000)
+	// A copy left behind by a move that failed halfway.
+	sized(t, filepath.Join(la, "Docker", "wsl", "disk", "docker_data.vhdx"), 9000)
+	settings, _ := json.Marshal(map[string]any{"AutoStart": false, "CustomWslDistroDir": moved})
+	if err := os.MkdirAll(filepath.Join(appData, "Docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appData, "Docker", "settings-store.json"), settings, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := DockerWSLDirs(la, appData); len(got) != 2 || got[0] != moved {
+		t.Fatalf("dirs = %v, want the configured folder first", got)
+	}
+	disks, err := Find(context.Background(), Env{LocalAppData: la, AppData: appData})
+	if err != nil || len(disks) != 2 {
+		t.Fatalf("disks = %+v, %v (want the moved disk and the leftover)", disks, err)
+	}
+	var paths []string
+	for _, d := range disks {
+		paths = append(paths, d.Path)
+	}
+	if !strings.Contains(strings.Join(paths, "|"), filepath.Join(moved, "disk", "docker_data.vhdx")) {
+		t.Fatalf("moved disk not found: %v", paths)
+	}
+
+	// Settings that don't parse, or a relative path, fall back to the default.
+	if err := os.WriteFile(filepath.Join(appData, "Docker", "settings-store.json"), []byte(`{"CustomWslDistroDir":"rel\\dir"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DockerWSLDirs(la, appData); len(got) != 1 {
+		t.Fatalf("relative setting accepted: %v", got)
 	}
 }
 

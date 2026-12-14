@@ -332,26 +332,56 @@ func (e *Executor) validatePath(a Action) error {
 	return nil
 }
 
+// commandTimeout bounds a cleanup command. `wsl --shutdown` takes seconds
+// when WSL is healthy and hangs for good when it is stuck, so it gets less.
+func commandTimeout(argv []string) time.Duration {
+	if strings.EqualFold(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"), "wsl") {
+		return 3 * time.Minute
+	}
+	return 30 * time.Minute
+}
+
 func runCommand(ctx context.Context, argv []string) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	timeout := commandTimeout(argv)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	// Outside any project (a go.mod could otherwise pull a toolchain), never
-	// waiting on input, and not held open by a lingering child.
+	// waiting on input, and not held open by a lingering child. WSL_UTF8 asks
+	// wsl.exe for UTF-8 instead of UTF-16 output.
 	cmd.Dir = os.TempDir()
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "WSL_UTF8=1")
 	cmd.Stdin = nil
 	cmd.WaitDelay = 5 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		msg := bytes.TrimSpace(out.Bytes())
-		if len(msg) > 500 {
-			msg = msg[len(msg)-500:]
-		}
-		return fmt.Errorf("%v: %s", err, msg)
+		return commandError(ctx, cctx, err, out.Bytes(), timeout)
 	}
 	return nil
+}
+
+// commandError explains a failed command. A command killed for taking too
+// long or because the user pressed Ctrl+C says so; on Windows it would
+// otherwise read only "exit status 1:", since a killed process exits with 1.
+func commandError(parent, cctx context.Context, err error, output []byte, timeout time.Duration) error {
+	// Older wsl.exe writes UTF-16 whatever WSL_UTF8 says; for the ASCII it
+	// prints, dropping the NUL bytes leaves readable text.
+	msg := bytes.TrimPrefix(output, []byte{0xff, 0xfe})
+	msg = bytes.TrimSpace(bytes.ReplaceAll(msg, []byte{0}, nil))
+	if len(msg) > 500 {
+		msg = msg[len(msg)-500:]
+	}
+	switch {
+	case parent.Err() != nil:
+		err = errors.New("interrupted before it finished")
+	case errors.Is(cctx.Err(), context.DeadlineExceeded):
+		err = fmt.Errorf("did not finish within %v and was stopped", timeout)
+	}
+	if len(msg) == 0 {
+		return err
+	}
+	return fmt.Errorf("%v: %s", err, msg)
 }
 
 // Undo restores restorable trashed items of planID (or the latest plan).

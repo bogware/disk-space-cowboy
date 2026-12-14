@@ -12,7 +12,10 @@ const Supported = false
 
 // DefaultEnv finds nothing outside Windows: Docker Desktop on macOS keeps a
 // sparse disk image that gives space back by itself.
-func DefaultEnv(string) Env { return Env{} }
+func DefaultEnv(_, _ string) Env { return Env{} }
+
+// DockerDesktopRunning only matters for compacting, which is Windows-only.
+func DockerDesktopRunning() bool { return false }
 
 // IsElevated is always false outside Windows.
 func IsElevated() bool { return false }

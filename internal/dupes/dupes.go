@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bogware/disk-space-cowboy/internal/disk"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/scan"
 )
@@ -30,7 +31,20 @@ type Options struct {
 	Workers int
 	// Progress, if set, receives live counters.
 	Progress *Progress
+	// Cache, if set, reuses hashes from earlier runs for files whose size and
+	// modification time are unchanged, and records new ones.
+	Cache *HashCache
+	// SeekPenalty and VolumeKey default to the disk package; tests replace them.
+	SeekPenalty func(path string) (spinning, known bool)
+	VolumeKey   func(path string) string
 }
+
+// On a spinning disk, reading several files at once makes the heads jump
+// between them; hashing is limited to this many files at a time per disk.
+const (
+	spinningPartialReaders = 2
+	spinningFullReaders    = 1
+)
 
 // Progress exposes live counters.
 type Progress struct {
@@ -62,6 +76,11 @@ type Result struct {
 	Aliases  int64         `json:"hard_links_skipped,omitempty"`
 	Errors   int64         `json:"errors"`
 	Duration time.Duration `json:"duration_ns"`
+	// Spinning lists roots on spinning disks, which were read one file at a
+	// time.
+	Spinning []string `json:"spinning_roots,omitempty"`
+	// Reused counts hashes taken from earlier runs instead of reading files.
+	Reused int64 `json:"hashes_reused,omitempty"`
 }
 
 type candidate struct {
@@ -69,6 +88,7 @@ type candidate struct {
 	size int64
 	mod  time.Time
 	info fs.FileInfo
+	vol  int // index into the per-volume reader limits; -1 for none
 }
 
 const partialChunk = 16 << 10
@@ -87,15 +107,42 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 	if prog == nil {
 		prog = &Progress{}
 	}
+	if opts.SeekPenalty == nil {
+		opts.SeekPenalty = disk.SeekPenalty
+	}
+	if opts.VolumeKey == nil {
+		opts.VolumeKey = disk.VolumeKey
+	}
 	res := &Result{}
+	if opts.Cache != nil {
+		// Keep what was hashed even if the search is cancelled or fails.
+		stop := opts.Cache.autosave(time.Minute)
+		defer func() {
+			stop()
+			_ = opts.Cache.Save()
+		}()
+	}
 
 	prog.Stage.Store("scanning")
 	bySize := map[int64][]candidate{}
 	seenPath := map[string]bool{}
+	// Spinning volumes, by key, and their index into the reader limits.
+	spinning := map[string]int{}
 	for _, root := range opts.Roots {
 		root, err := filepath.Abs(root)
 		if err != nil {
 			return nil, err
+		}
+		vol := -1
+		if s, known := opts.SeekPenalty(root); s && known {
+			key := opts.VolumeKey(root)
+			i, ok := spinning[key]
+			if !ok {
+				i = len(spinning)
+				spinning[key] = i
+			}
+			vol = i
+			res.Spinning = append(res.Spinning, root)
 		}
 		werr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
@@ -137,7 +184,7 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 			seenPath[key] = true
 			res.Scanned++
 			prog.Files.Add(1)
-			bySize[info.Size()] = append(bySize[info.Size()], candidate{p, info.Size(), info.ModTime(), info})
+			bySize[info.Size()] = append(bySize[info.Size()], candidate{p, info.Size(), info.ModTime(), info, vol})
 			return nil
 		})
 		if werr != nil && ctx.Err() != nil {
@@ -172,8 +219,8 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 			groups = append(groups, uniq)
 		}
 	}
-	partial := regroup(ctx, groups, opts.Workers, prog, &res.Errors, func(c candidate) (string, error) {
-		return hashFile(c.path, c.size, true)
+	partial := regroup(ctx, groups, opts.Workers, limits(len(spinning), spinningPartialReaders), prog, &res.Errors, func(c candidate) (string, error) {
+		return opts.Cache.hash(c, true, &res.Reused)
 	})
 	// Stage 3: full hash. Files that fit in the partial window are already
 	// fully hashed, so their partial key is exact.
@@ -186,8 +233,8 @@ func Find(ctx context.Context, opts Options) (*Result, error) {
 			needFull = append(needFull, b.files)
 		}
 	}
-	final = append(final, regroup(ctx, needFull, opts.Workers, prog, &res.Errors, func(c candidate) (string, error) {
-		return hashFile(c.path, c.size, false)
+	final = append(final, regroup(ctx, needFull, opts.Workers, limits(len(spinning), spinningFullReaders), prog, &res.Errors, func(c candidate) (string, error) {
+		return opts.Cache.hash(c, false, &res.Reused)
 	})...)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -218,8 +265,18 @@ type bucket struct {
 	files []candidate
 }
 
+// limits returns one reader slot pool of size n per spinning volume.
+func limits(volumes, n int) []chan struct{} {
+	out := make([]chan struct{}, volumes)
+	for i := range out {
+		out[i] = make(chan struct{}, n)
+	}
+	return out
+}
+
 // regroup splits each group by key(candidate), keeping subgroups with >1 member.
-func regroup(ctx context.Context, groups [][]candidate, workers int, prog *Progress, errs *int64,
+// A candidate on a spinning volume waits for one of that volume's reader slots.
+func regroup(ctx context.Context, groups [][]candidate, workers int, slots []chan struct{}, prog *Progress, errs *int64,
 	key func(candidate) (string, error)) []bucket {
 	type job struct {
 		g int
@@ -239,7 +296,15 @@ func regroup(ctx context.Context, groups [][]candidate, workers int, prog *Progr
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
+				var slot chan struct{}
+				if j.c.vol >= 0 && j.c.vol < len(slots) {
+					slot = slots[j.c.vol]
+					slot <- struct{}{}
+				}
 				k, err := key(j.c)
+				if slot != nil {
+					<-slot
+				}
 				prog.Hashed.Add(1)
 				results <- out{j.g, j.c, k, err}
 			}

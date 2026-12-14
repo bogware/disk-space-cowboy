@@ -5,7 +5,7 @@ var categories = map[string][]string{
 	"audio":      {".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".wma", ".aiff", ".opus"},
 	"image":      {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".webp", ".raw", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".psd", ".svg"},
 	"archive":    {".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".lz4", ".cab"},
-	"disk image": {".iso", ".img", ".dmg", ".vhd", ".vhdx", ".vmdk", ".qcow2", ".vdi", ".wim", ".esd"},
+	"disk image": {".iso", ".img", ".dmg", ".vhd", ".vhdx", ".vmdk", ".qcow2", ".vdi", ".wim", ".esd", ".hdd", ".hda", ".chd"},
 	"installer":  {".msi", ".exe", ".pkg", ".deb", ".rpm", ".appimage", ".msix", ".apk", ".ipa"},
 	"document":   {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".txt", ".md", ".rtf", ".epub"},
 	"code":       {".go", ".js", ".ts", ".py", ".rs", ".java", ".c", ".cpp", ".h", ".cs", ".rb", ".php", ".swift", ".kt", ".json", ".yaml", ".yml", ".xml", ".html", ".css"},

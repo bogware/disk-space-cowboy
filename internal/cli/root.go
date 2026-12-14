@@ -134,7 +134,7 @@ sawbones of storage.`,
 	f.BoolVar(&noColor, "no-color", false, "disable color (also honors NO_COLOR)")
 	f.StringVar(&persona, "persona", "", "persona level: off, light, full")
 	f.StringVar(&cfgPath, "config", "", "config file path (default: "+config.ConfigPath()+")")
-	f.StringSliceVar(&app.Include, "include", nil, "let this run touch a protected set, e.g. claude-scratchpad (see `dscowboy protect`)")
+	f.StringSliceVar(&app.Include, "include", nil, "let this run touch a protected set, e.g. claude-scratchpad (see dscowboy protect)")
 	root.Flags().BoolVarP(&showVers, "version", "v", false, "print version")
 
 	root.AddGroup(

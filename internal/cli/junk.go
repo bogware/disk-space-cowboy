@@ -2,40 +2,78 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bogware/disk-space-cowboy/internal/junk"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
 )
 
-func (app *App) runJunk(ctx context.Context, only, roots []string) (*junk.Report, error) {
-	var expanded []string
-	for _, r := range roots {
+// savedScanMaxAge is how old a saved scan may be for junk to locate build
+// artifacts in it instead of walking the disk. Any plan that changes the disk
+// discards saved scans, and every artifact found is checked on disk.
+const savedScanMaxAge = 24 * time.Hour
+
+// junkRun selects what runJunk searches.
+type junkRun struct {
+	only, roots, under []string
+	// fresh walks project folders even when a saved scan covers them.
+	fresh bool
+}
+
+func (app *App) runJunk(ctx context.Context, r junkRun) (*junk.Report, error) {
+	roots, err := expandPaths(r.roots)
+	if err != nil {
+		return nil, err
+	}
+	under, err := expandPaths(r.under)
+	if err != nil {
+		return nil, err
+	}
+	prog := &junk.Progress{}
+	sp := app.startSpinner(func() string {
+		if n := prog.Dirs.Load(); n > 0 {
+			return fmt.Sprintf("Checking caches, temp files and leftovers… %s project folders searched", ui.Count(n))
+		}
+		return "Checking caches, temp files and leftovers…"
+	})
+	opts := junk.Options{Only: r.only, Roots: roots, Under: under, Guard: app.Guard(), Progress: prog}
+	if !r.fresh {
+		cache := app.ScanCache()
+		opts.SavedScan = func(root string) *scan.Result {
+			res, _ := cache.Covering(root, savedScanMaxAge)
+			return res
+		}
+	}
+	rep, err := junk.Run(ctx, opts, nil)
+	sp.Stop()
+	return rep, err
+}
+
+func expandPaths(in []string) ([]string, error) {
+	var out []string
+	for _, r := range in {
 		p, err := expandPath(r)
 		if err != nil {
 			return nil, err
 		}
-		expanded = append(expanded, p)
+		out = append(out, p)
 	}
-	var ticks atomic.Int64
-	sp := app.startSpinner(func() string {
-		ticks.Add(1)
-		return "Checking caches, temp files and leftovers…"
-	})
-	rep, err := junk.Run(ctx, junk.Options{Only: only, Roots: expanded, Guard: app.Guard()}, nil)
-	sp.Stop()
-	return rep, err
+	return out, nil
 }
 
 func newJunkCmd(app *App) *cobra.Command {
 	var (
 		roots   []string
+		under   []string
+		fresh   bool
 		list    bool
 		explain bool
 	)
@@ -45,12 +83,17 @@ func newJunkCmd(app *App) *cobra.Command {
 		Short:   "Find reclaimable junk: caches, temp, trash, build artifacts, old installers",
 		Long: `Runs read-only detectors and reports reclaimable space. Nothing is changed.
 Use --root to also search project folders for node_modules, target/, build caches
-and other regenerable build artifacts. Then run ` + "`dscowboy clean`" + ` to fix it.`,
+and other regenerable build artifacts. Then run ` + "`dscowboy clean`" + ` to fix it.
+
+When a scan from the last 24 hours covers a --root folder, build artifacts are
+located in that saved scan instead of walking the disk again, and each one is
+measured on disk now; --fresh walks the disk anyway. --under keeps only findings
+inside the given folders, e.g. --under E:\ for one drive.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if list {
 				return listDetectors(app)
 			}
-			rep, err := app.runJunk(cmd.Context(), args, roots)
+			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh})
 			if err != nil {
 				return err
 			}
@@ -71,6 +114,8 @@ and other regenerable build artifacts. Then run ` + "`dscowboy clean`" + ` to fi
 		},
 	}
 	cmd.Flags().StringSliceVar(&roots, "root", nil, "project folders to search for build artifacts (repeatable)")
+	cmd.Flags().StringSliceVar(&under, "under", nil, "only report findings inside these folders (repeatable)")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "search --root folders on disk even when a recent scan covers them")
 	cmd.Flags().BoolVar(&list, "list", false, "list available detectors")
 	cmd.Flags().BoolVar(&explain, "explain", false, "ask the AI to explain the results")
 	return cmd
@@ -102,6 +147,9 @@ func listDetectors(app *App) error {
 }
 
 func renderJunk(app *App, rep *junk.Report) {
+	for _, n := range rep.Notes {
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, n))
+	}
 	if len(rep.Findings) == 0 {
 		fmt.Fprintln(app.Out, "No reclaimable junk found.")
 		renderProtected(app, rep)
@@ -148,7 +196,11 @@ func renderJunk(app *App, rep *junk.Report) {
 	if len(advice) > 0 {
 		fmt.Fprintln(app.Out, "\n"+ui.Paint(ui.S.Header, "Needs you (dscowboy won't touch these itself)"))
 		for _, f := range advice {
-			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", ui.Bytes(f.Size), f.Name, ui.Paint(ui.S.Accent, f.Advice))
+			size := "?" // not measured, e.g. Docker while its engine is stopped
+			if f.Size > 0 {
+				size = ui.Bytes(f.Size)
+			}
+			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", size, f.Name, ui.Paint(ui.S.Accent, f.Advice))
 		}
 	}
 	renderProtected(app, rep)
@@ -161,7 +213,10 @@ func renderJunk(app *App, rep *junk.Report) {
 func newCleanCmd(app *App) *cobra.Command {
 	var (
 		roots    []string
+		under    []string
+		fresh    bool
 		all      bool
+		safeOnly bool
 		useTrash bool
 		dryRun   bool
 		minSize  string
@@ -171,27 +226,38 @@ func newCleanCmd(app *App) *cobra.Command {
 		Short: "Build a cleanup plan from junk findings, approve it, run it",
 		Long: `Turns junk findings into a plan you review. Nothing happens until you approve.
 By default only "safe" (regenerable) findings are included; --all adds the
-"review" ones. Naming detectors or categories includes all of their findings.
+"review" ones. Naming detectors or categories includes all of their findings,
+unless --safe-only is given. --under keeps only findings inside the given
+folders, e.g. clean dev-artifacts --root E:\Code --under E:\ --safe-only.
 
 Caches are cleared permanently (moving them to the trash would not free space);
 use --trash to send removable files and folders to the OS trash instead. Cache
 clears and tool commands are permanent either way.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if all && safeOnly {
+				return &ExitError{Code: ExitUsage, Err: errors.New("--all and --safe-only cannot be combined")}
+			}
 			min, err := ui.ParseBytes(minSize)
 			if err != nil {
 				return err
 			}
-			rep, err := app.runJunk(cmd.Context(), args, roots)
+			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh})
 			if err != nil {
 				return err
 			}
+			for _, n := range rep.Notes {
+				if !app.JSON {
+					fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, n))
+				}
+			}
+			everything := all || (len(args) > 0 && !safeOnly)
 			var picked []junk.Finding
 			for _, f := range rep.Findings {
 				// Commands report nominal sizes (e.g. simulators); keep them.
 				if f.Size < min && f.Advice == "" && f.Kind != plan.KindCommand {
 					continue
 				}
-				if f.Safety == junk.Safe || all || len(args) > 0 || f.Advice != "" {
+				if f.Safety == junk.Safe || everything || f.Advice != "" {
 					picked = append(picked, f)
 				}
 			}
@@ -199,7 +265,7 @@ clears and tool commands are permanent either way.`,
 			for _, e := range junk.AddToPlan(p, app.Guard(), picked, useTrash) {
 				app.warnf("%v", e)
 			}
-			if !all && len(args) == 0 {
+			if !everything {
 				var held int64
 				for _, f := range rep.Findings {
 					if f.Safety == junk.Review && f.Actionable() {
@@ -214,7 +280,10 @@ clears and tool commands are permanent either way.`,
 		},
 	}
 	cmd.Flags().StringSliceVar(&roots, "root", nil, "project folders to search for build artifacts")
+	cmd.Flags().StringSliceVar(&under, "under", nil, "only include findings inside these folders (repeatable)")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "search --root folders on disk even when a recent scan covers them")
 	cmd.Flags().BoolVar(&all, "all", false, "include findings marked review")
+	cmd.Flags().BoolVar(&safeOnly, "safe-only", false, "include only findings marked safe, even for named detectors")
 	cmd.Flags().BoolVar(&useTrash, "trash", false, "send files and folders to the OS trash instead of deleting them (cache clears and commands stay permanent)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show and save the plan without running it")
 	cmd.Flags().StringVar(&minSize, "min-size", "1MB", "skip findings smaller than this")

@@ -3,6 +3,53 @@
 All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `junk --under` and `clean --under` keep only findings inside the given
+  folders, so a cleanup can be limited to one drive or project tree.
+- `clean --safe-only` leaves out "review" findings even when detectors are
+  named, e.g. `clean dev-artifacts --root E:\Code --safe-only`.
+- `junk --root` and `clean --root` locate build artifacts in a scan saved in
+  the last 24 hours when one covers the folder, instead of walking it again;
+  each artifact is checked and measured on disk. `--fresh` walks the disk.
+  The spinner shows how many project folders have been searched.
+- `dupes` reads files on spinning hard disks one at a time (two at a time
+  for the partial hash) instead of one per CPU core, which made the heads jump
+  between files. Drives are detected on Windows and Linux.
+- `dupes` remembers hashes between runs and reuses them while a file's size
+  and modification time are unchanged; they are saved every minute, so an
+  interrupted search keeps most of its work. `--fresh` reads every file again.
+- When stderr isn't a terminal (a log file, another program), long commands
+  print a progress line every 30 seconds instead of staying silent.
+
+### Fixed
+- Docker: the cleanup step now runs `docker system prune --all`, so it frees
+  the unused images `junk` counted as reclaimable (plans saved by 0.5 still
+  run). When the engine isn't running, `junk` says so instead of reporting
+  nothing; unused volumes are listed under "Needs you" with the commands to
+  remove them, and are never deleted automatically. Reported sizes are no
+  longer rounded down a byte.
+- Docker Desktop disks moved to another drive (Settings > Resources > Disk
+  image location) are found by `vdisks` and `junk wsl-disks`.
+- `vdisks compact` stops Docker Desktop first (`docker desktop stop`) when it
+  is running, because closing its window only hides it and its disk stays in
+  use. `wsl` commands stop after 3 minutes instead of 30, and a failed or
+  interrupted command says what happened, with WSL's own message.
+- Volumes whose usage moves by less than 1 MB a day read "stable" instead of
+  "shrinking 0 B/day".
+- `--help` for `--diff` and `--include` no longer shows a stray argument name.
+- Hard disk images (`.hdd`, `.hda`, `.chd`) are counted as disk images.
+- Windows: `scan` counts a hard-linked file once instead of once per name
+  (files of 64 KB or more; NTFS doesn't report link counts while listing a
+  folder, so smaller files are still counted per name). Folders are listed
+  with their file IDs in one call, and paths longer than 260 characters are
+  scanned.
+- `scan` counts sparse files (such as preallocated, unfinished downloads) and
+  compressed files at the space they occupy instead of their length. On
+  one drive, a few hundred GB of mostly empty downloads had been counted in
+  full.
+
 ## [0.5.1] - 2026-12-12
 
 ### Changed

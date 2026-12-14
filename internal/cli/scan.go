@@ -144,7 +144,7 @@ func newScanCmd(app *App) *cobra.Command {
 		},
 	}
 	f.register(cmd)
-	cmd.Flags().BoolVar(&diff, "diff", false, "also show what grew or shrank since the previous scan (see `dscowboy grew`)")
+	cmd.Flags().BoolVar(&diff, "diff", false, "also show what grew or shrank since the previous scan (see dscowboy grew)")
 	cmd.Flags().IntVarP(&depth, "depth", "d", 2, "tree depth to show")
 	cmd.Flags().IntVarP(&top, "top", "n", 12, "children to show per folder")
 	return cmd

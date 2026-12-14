@@ -71,6 +71,10 @@ func renderVolumes(app *App, vols []volumes.Volume) {
 	}
 }
 
+// stableBytesPerDay is the trend below which a volume counts as stable; a
+// smaller slope is measurement noise and would print as "shrinking 0 B/day".
+const stableBytesPerDay = 1 << 20
+
 func outlook(v volumes.Volume) string {
 	f := v.Forecast
 	if v.Total > 0 && float64(v.Free)/float64(v.Total) < 0.01 {
@@ -86,7 +90,7 @@ func outlook(v volumes.Volume) string {
 		return ui.Paint(ui.S.Warn, fmt.Sprintf("full in ~%.0f days", *f.DaysLeft))
 	case f.DaysLeft != nil:
 		return fmt.Sprintf("full in ~%.0f days", *f.DaysLeft)
-	case f.BytesPerDay < 0:
+	case f.BytesPerDay <= -stableBytesPerDay:
 		return ui.Paint(ui.S.Good, fmt.Sprintf("shrinking %s/day", ui.Bytes(int64(-f.BytesPerDay))))
 	default:
 		return ui.Paint(ui.S.Good, "stable")

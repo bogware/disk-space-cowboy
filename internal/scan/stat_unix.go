@@ -23,6 +23,16 @@ func inodeID(info fs.FileInfo) ([2]uint64, uint64, bool) {
 	return [2]uint64{uint64(st.Dev), uint64(st.Ino)}, uint64(st.Nlink), true //nolint:unconvert
 }
 
+// diskSize is the file's length, or the space its blocks occupy when that is
+// less: sparse files and transparently compressed ones (APFS, ZFS, btrfs).
+func diskSize(info fs.FileInfo) int64 {
+	size := info.Size()
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 && st.Blocks*512 < size {
+		return st.Blocks * 512
+	}
+	return size
+}
+
 // SkipEntry reports whether a directory entry must not be scanned or acted on:
 // symlinks and special files.
 func SkipEntry(_ string, e fs.DirEntry) bool {

@@ -8,8 +8,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/bogware/disk-space-cowboy/internal/junk"
+	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
+	"github.com/bogware/disk-space-cowboy/internal/volumes"
 )
 
 // cliEnv points config, state and cache at a temp dir.
@@ -43,6 +50,74 @@ func TestVersionAndUsageErrors(t *testing.T) {
 	}
 	if code, _, errs := runCLI(t, "--persona", "loud", "version"); code != ExitUsage || !strings.Contains(errs, "persona") {
 		t.Errorf("bad persona: %d %q", code, errs)
+	}
+}
+
+// pflag treats `quoted` text in a flag's usage as the name of its value, so
+// "(see `dscowboy grew`)" printed as "--diff dscowboy grew".
+func TestFlagUsageHasNoBackticks(t *testing.T) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		check := func(f *pflag.Flag) {
+			if strings.Contains(f.Usage, "`") {
+				t.Errorf("%s --%s: backtick in usage %q", c.CommandPath(), f.Name, f.Usage)
+			}
+		}
+		c.LocalFlags().VisitAll(check)
+		c.PersistentFlags().VisitAll(check)
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(newRoot(&App{}))
+}
+
+func TestOutlookTreatsNoiseAsStable(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	vol := func(perDay float64) volumes.Volume {
+		return volumes.Volume{Total: 100 << 30, Free: 50 << 30, Forecast: &volumes.Forecast{BytesPerDay: perDay}}
+	}
+	if got := outlook(vol(-300)); !strings.Contains(got, "stable") {
+		t.Errorf("a few bytes a day = %q, want stable", got)
+	}
+	if got := outlook(vol(-5 << 30)); !strings.Contains(got, "shrinking 5.00 GB/day") {
+		t.Errorf("real shrinkage = %q", got)
+	}
+}
+
+func TestCompactPlanStopsDockerDesktopFirst(t *testing.T) {
+	disks := []vdisk.Disk{
+		{Name: "Docker Desktop data", Kind: "docker", Path: `D:\Docker2\DockerDesktopWSL\disk\docker_data.vhdx`, Size: 100 << 30, Used: -1},
+		{Name: "Ubuntu", Kind: "wsl", Path: `C:\wsl\ext4.vhdx`, Size: 50 << 30, Used: 20 << 30},
+	}
+	cmds := func(p *plan.Plan) []string {
+		var out []string
+		for _, a := range p.Actions {
+			if a.Kind == plan.KindCommand {
+				out = append(out, strings.Join(a.Command, " "))
+			}
+		}
+		return out
+	}
+	p := compactPlan(disks, true)
+	got := cmds(p)
+	if len(got) != 2 || !strings.HasPrefix(got[0], "docker desktop stop") || got[1] != "wsl --shutdown" {
+		t.Fatalf("commands = %v; Docker Desktop must be stopped before WSL", got)
+	}
+	for _, a := range p.Actions {
+		if a.Kind == plan.KindCommand && !junk.KnownCommand(a.Command) {
+			t.Fatalf("%v is not an allowed command, so it would be refused at run time", a.Command)
+		}
+	}
+	if len(p.Actions) != 4 {
+		t.Fatalf("actions = %+v", p.Actions)
+	}
+	// Not running, or no Docker disk in the plan: nothing to stop.
+	if got := cmds(compactPlan(disks, false)); len(got) != 1 || got[0] != "wsl --shutdown" {
+		t.Fatalf("Docker not running: %v", got)
+	}
+	if got := cmds(compactPlan(disks[1:], true)); len(got) != 1 {
+		t.Fatalf("WSL-only plan stops Docker: %v", got)
 	}
 }
 
@@ -285,5 +360,84 @@ func TestVDisksListsAndNeedsAdmin(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, "vdisks", "compact", "NoSuchDistro"); code != ExitUsage {
 		t.Fatalf("unknown disk name exit = %d", code)
+	}
+}
+
+func TestCleanSafeOnlyAndUnder(t *testing.T) {
+	cliEnv(t)
+	root := t.TempDir()
+	write := func(p string, size int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An idle project's build output is "safe"; an active one's is "review".
+	write(filepath.Join(root, "idle", "package.json"), 10)
+	write(filepath.Join(root, "idle", "node_modules", "a.js"), 2<<20)
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "idle", "package.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "active", "package.json"), 10)
+	write(filepath.Join(root, "active", "node_modules", "a.js"), 2<<20)
+
+	paths := func(args ...string) []string {
+		t.Helper()
+		code, out, errs := runCLI(t, append([]string{"--json", "clean", "dev-artifacts", "--root", root}, args...)...)
+		if code != ExitOK {
+			t.Fatalf("clean %v: exit %d: %s", args, code, errs)
+		}
+		if strings.Contains(out, "Nothing to clean up.") {
+			return nil
+		}
+		var p plan.Plan
+		if err := json.Unmarshal([]byte(out), &p); err != nil {
+			t.Fatalf("clean %v: %v\n%s", args, err, out)
+		}
+		var got []string
+		for _, a := range p.Actions {
+			got = append(got, filepath.Base(filepath.Dir(a.Path)))
+		}
+		return got
+	}
+	if got := paths(); len(got) != 2 {
+		t.Errorf("naming the detector should include review findings, got %v", got)
+	}
+	if got := paths("--safe-only"); len(got) != 1 || got[0] != "idle" {
+		t.Errorf("--safe-only = %v, want [idle]", got)
+	}
+	if got := paths("--under", filepath.Join(root, "active")); len(got) != 1 || got[0] != "active" {
+		t.Errorf("--under active = %v", got)
+	}
+	if got := paths("--under", t.TempDir()); len(got) != 0 {
+		t.Errorf("--under elsewhere = %v", got)
+	}
+	if code, _, _ := runCLI(t, "clean", "--all", "--safe-only"); code != ExitUsage {
+		t.Errorf("--all with --safe-only exit = %d", code)
+	}
+}
+
+func TestProgressLinesWhenNotATerminal(t *testing.T) {
+	defer func(d time.Duration) { progressEvery = d }(progressEvery)
+	progressEvery = 5 * time.Millisecond
+	var errw bytes.Buffer
+	app := &App{Err: &errw}
+	sp := app.startSpinner(func() string { return "hashing 3 files" })
+	time.Sleep(60 * time.Millisecond)
+	sp.Stop()
+	if !strings.Contains(errw.String(), "hashing 3 files\n") {
+		t.Errorf("no progress line written: %q", errw.String())
+	}
+	errw.Reset()
+	app.JSON = true
+	sp = app.startSpinner(func() string { return "x" })
+	time.Sleep(20 * time.Millisecond)
+	sp.Stop()
+	if errw.Len() != 0 {
+		t.Errorf("JSON mode wrote progress: %q", errw.String())
 	}
 }

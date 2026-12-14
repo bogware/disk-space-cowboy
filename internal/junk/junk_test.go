@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
@@ -64,7 +66,8 @@ func TestUnknownDetector(t *testing.T) {
 }
 
 func TestParseDockerSize(t *testing.T) {
-	cases := map[string]int64{"1.2GB (40%)": 1_200_000_000, "512MB": 512_000_000, "0B": 0, "35.5kB (100%)": 35_500}
+	cases := map[string]int64{"1.2GB (40%)": 1_200_000_000, "512MB": 512_000_000, "0B": 0, "35.5kB (100%)": 35_500,
+		"20.77GB": 20_770_000_000}
 	for in, want := range cases {
 		if got := parseDockerSize(in); got != want {
 			t.Errorf("parseDockerSize(%q) = %d, want %d", in, got, want)
@@ -154,11 +157,46 @@ func TestDockerSkipsUnresponsiveEngine(t *testing.T) {
 	}
 	start := time.Now()
 	fs, err := findDocker(c)
-	if err != nil || len(fs) != 0 {
-		t.Fatalf("findings %v err %v", fs, err)
+	// A stopped engine is reported (it may hold a lot), but only as advice.
+	if err != nil || len(fs) != 1 || fs[0].Actionable() || !strings.Contains(fs[0].Name, "not running") {
+		t.Fatalf("findings %+v err %v", fs, err)
 	}
 	if time.Since(start) > dockerProbeTimeout+2*time.Second || len(calls) != 1 {
 		t.Fatalf("waited %v, calls %v", time.Since(start), calls)
+	}
+}
+
+func TestDockerPruneMatchesReportedSize(t *testing.T) {
+	c := DefaultContext(context.Background())
+	c.LookPath = func(string) (string, error) { return "docker", nil }
+	c.Output = func(_ context.Context, _ string, args ...string) (string, error) {
+		if args[0] == "version" {
+			return "29.0.0", nil
+		}
+		return `{"Type":"Images","Reclaimable":"31.6GB (84%)"}
+{"Type":"Containers","Reclaimable":"292.2kB (100%)"}
+{"Type":"Local Volumes","Reclaimable":"37.04GB (90%)"}
+{"Type":"Build Cache","Reclaimable":"20.77GB"}`, nil
+	}
+	fs, err := findDocker(c)
+	if err != nil || len(fs) != 2 {
+		t.Fatalf("findings %+v err %v", fs, err)
+	}
+	prune, vols := fs[0], fs[1]
+	// The size counts every unused image and all build cache, which only
+	// prune --all removes; without it most of the reported space stayed.
+	if !slices.Equal(prune.Command, []string{"docker", "system", "prune", "--all", "--force"}) ||
+		prune.Size != 31_600_000_000+292_200+20_770_000_000 {
+		t.Fatalf("prune = %+v", prune)
+	}
+	if vols.Actionable() || vols.Size != 37_040_000_000 || !strings.Contains(vols.Advice, "docker volume") {
+		t.Fatalf("volumes must be reported as advice only: %+v", vols)
+	}
+	if !KnownCommand(prune.Command) || !KnownCommand([]string{"docker", "system", "prune", "--force"}) {
+		t.Fatal("the new and the 0.5 prune commands must both be allowed")
+	}
+	if KnownCommand([]string{"docker", "volume", "prune", "--all", "--force"}) {
+		t.Fatal("dscowboy must never run a volume prune")
 	}
 }
 
@@ -184,5 +222,77 @@ func TestVDiskFindingsAreAdviceOnly(t *testing.T) {
 	}
 	if !KnownCommand([]string{"wsl", "--shutdown"}) || KnownCommand([]string{"wsl", "--unregister", "Ubuntu"}) {
 		t.Fatal("only wsl --shutdown may run")
+	}
+}
+
+func TestUnderKeepsOnlyFindingsInside(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "code", "web", "node_modules")
+	sibling := filepath.Join(dir, "codex", "node_modules") // shares a prefix, not a folder
+	fs := []Finding{
+		{Name: "in", Path: in},
+		{Name: "sibling", Path: sibling},
+		{Name: "command", Command: []string{"docker", "system", "prune"}},
+		{Name: "exact", Path: filepath.Join(dir, "code")},
+	}
+	got := Under(fs, []string{filepath.Join(dir, "code")})
+	var names []string
+	for _, f := range got {
+		names = append(names, f.Name)
+	}
+	if !slices.Equal(names, []string{"in", "exact"}) {
+		t.Fatalf("Under kept %v", names)
+	}
+	if !Within(in, dir+string(filepath.Separator)) {
+		t.Error("a folder given with a trailing separator should still contain its children")
+	}
+}
+
+func TestDevArtifactsFromSavedScan(t *testing.T) {
+	root := t.TempDir()
+	mk(t, filepath.Join(root, "web", "package.json"), 10)
+	mk(t, filepath.Join(root, "web", "node_modules", "a.js"), 600<<10)
+	mk(t, filepath.Join(root, "gone", "package.json"), 10)
+	mk(t, filepath.Join(root, "gone", "node_modules", "a.js"), 600<<10)
+	saved, err := scan.Run(context.Background(), scan.Options{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After the scan: one artifact disappears and a new one appears. The
+	// saved tree must not report the first; it cannot know about the second.
+	if err := os.RemoveAll(filepath.Join(root, "gone", "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	mk(t, filepath.Join(root, "new", "package.json"), 10)
+	mk(t, filepath.Join(root, "new", "node_modules", "a.js"), 600<<10)
+
+	var asked []string
+	opts := Options{Only: []string{"dev-artifacts"}, Roots: []string{root}, Progress: &Progress{},
+		SavedScan: func(r string) *scan.Result { asked = append(asked, r); return saved }}
+	rep, err := Run(context.Background(), opts, DefaultContext(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != filepath.Join(root, "web", "node_modules") {
+		t.Fatalf("findings = %+v", rep.Findings)
+	}
+	if rep.Findings[0].Size != 600<<10 {
+		t.Errorf("size = %d, want it measured on disk", rep.Findings[0].Size)
+	}
+	if len(asked) != 1 || len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "--fresh") {
+		t.Errorf("asked %v, notes %q", asked, rep.Notes)
+	}
+	if opts.Progress.Dirs.Load() == 0 {
+		t.Error("progress not counted")
+	}
+
+	// Without a saved scan the disk is walked and the new artifact is found.
+	opts.SavedScan = func(string) *scan.Result { return nil }
+	rep, err = Run(context.Background(), opts, DefaultContext(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 2 || len(rep.Notes) != 0 {
+		t.Fatalf("walk findings = %+v notes = %q", rep.Findings, rep.Notes)
 	}
 }

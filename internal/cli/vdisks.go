@@ -13,6 +13,9 @@ import (
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
+// dockerDesktopRunning reports whether Docker Desktop is up; tests replace it.
+var dockerDesktopRunning = vdisk.DockerDesktopRunning
+
 // vdiskFinder lists the system's virtual disks; tests replace it.
 var vdiskFinder = func(ctx context.Context) ([]vdisk.Disk, error) {
 	c := junk.DefaultContext(ctx)
@@ -118,6 +121,12 @@ func renderVDiskSteps(app *App, disks []vdisk.Disk) {
 		fmt.Fprintf(app.Out, "%d. %s\n", n, s)
 	}
 	fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "\nOr open a terminal as Administrator and run `dscowboy vdisks compact`: it does steps 2-3 after you approve."))
+	for _, d := range disks {
+		if d.Kind == "docker" && dockerDesktopRunning() {
+			fmt.Fprintln(app.Out, ui.Paint(ui.S.Warn, "Docker Desktop is running. Closing its window only hides it: quit it from the tray icon or with `docker desktop stop` (vdisks compact offers to do this)."))
+			break
+		}
+	}
 }
 
 func newVDisksCompactCmd(app *App) *cobra.Command {
@@ -166,26 +175,37 @@ name disks (as listed by ` + "`dscowboy vdisks`" + `) or paths to pick some.`,
 				renderVDiskSteps(app, disks)
 				return &ExitError{Code: ExitFailure, Err: fmt.Errorf("compacting needs Administrator rights: open a terminal as Administrator and run this again, or follow the steps above")}
 			}
-			p := plan.New("Compact WSL and Docker Desktop virtual disks", "vdisks")
-			p.AddCommand(junk.CmdWSLShutdown, 0, "WSL must be stopped first; this closes every running distribution", "containers")
-			docker := false
-			for _, d := range disks {
-				reason := fmt.Sprintf("%s: file is %s, Linux side usage unknown", d.Name, ui.Bytes(d.Size))
-				size := int64(0)
-				if r := d.Reclaimable(); r > 0 {
-					size = r
-					reason = fmt.Sprintf("%s: file is %s, Linux side uses %s", d.Name, ui.Bytes(d.Size), ui.Bytes(d.Used))
-				}
-				p.AddCompact(d.Path, size, reason)
-				docker = docker || d.Kind == "docker"
-			}
-			if docker {
-				p.Notes = append(p.Notes, "Quit Docker Desktop before approving, or its disks will still be in use and are skipped.")
-			}
-			p.Notes = append(p.Notes, "Compacting can take several minutes per disk. Nothing inside the disks changes; WSL starts again next time you use it.")
-			return app.reviewAndApply(p, dryRun)
+			return app.reviewAndApply(compactPlan(disks, dockerDesktopRunning()), dryRun)
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show and save the plan without running it")
 	return cmd
+}
+
+// compactPlan stops what holds the disks open, then compacts each one.
+func compactPlan(disks []vdisk.Disk, dockerRunning bool) *plan.Plan {
+	p := plan.New("Compact WSL and Docker Desktop virtual disks", "vdisks")
+	docker := false
+	for _, d := range disks {
+		docker = docker || d.Kind == "docker"
+	}
+	if docker && dockerRunning {
+		p.AddCommand(junk.CmdDockerDesktopStop, 0,
+			"Docker Desktop is running (closing its window only hides it) and holds its disks open; this quits it", "containers")
+		p.Notes = append(p.Notes, "Docker Desktop is stopped for this; start it again when compacting is done.")
+	}
+	p.AddCommand(junk.CmdWSLShutdown, 0, "WSL must be stopped first; this closes every running distribution", "containers")
+	for _, d := range disks {
+		reason := fmt.Sprintf("%s: file is %s, Linux side usage unknown", d.Name, ui.Bytes(d.Size))
+		size := int64(0)
+		if r := d.Reclaimable(); r > 0 {
+			size = r
+			reason = fmt.Sprintf("%s: file is %s, Linux side uses %s", d.Name, ui.Bytes(d.Size), ui.Bytes(d.Used))
+		}
+		p.AddCompact(d.Path, size, reason)
+	}
+	p.Notes = append(p.Notes,
+		"Compacting can take several minutes per disk. Nothing inside the disks changes; WSL starts again next time you use it.",
+		"If `wsl --shutdown` does not finish, WSL itself is stuck (this can happen after Docker Desktop quits uncleanly): restart Windows and run this again.")
+	return p
 }
