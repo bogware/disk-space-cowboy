@@ -5,6 +5,8 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Added
 - `junk --under` and `clean --under` keep only findings inside the given
   folders, so a cleanup can be limited to one drive or project tree.
@@ -22,6 +24,15 @@ All notable changes are documented here. This project follows
   interrupted search keeps most of its work. `--fresh` reads every file again.
 - When stderr isn't a terminal (a log file, another program), long commands
   print a progress line every 30 seconds instead of staying silent.
+- A plan is saved after each action that runs, so an interrupted or killed
+  `plan apply` leaves it marked "partial" with the finished actions recorded;
+  applying it again offers only the rest.
+- Python virtualenvs found with `--root` say how long their project has been
+  idle (from `pyproject.toml`, `requirements*.txt`, lock files and `.py`
+  files next to them), and are "in active use" when that was recent.
+
+### Changed
+- The README was rewritten, with illustrations of the output and the safety model.
 
 ### Fixed
 - Docker: the cleanup step now runs `docker system prune --all`, so it frees
@@ -113,5 +124,6 @@ First public release.
 - Binaries for Windows, macOS and Linux (amd64 and arm64), Homebrew
   (`brew install --cask bogware/tap/dscowboy`) and Scoop.
 
+[0.6.0]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.6.0
 [0.5.1]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.5.1
 [0.5.0]: https://github.com/bogware/disk-space-cowboy/releases/tag/v0.5.0

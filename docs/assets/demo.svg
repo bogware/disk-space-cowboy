@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="392" viewBox="0 0 1000 392" role="img" aria-labelledby="title desc">
+  <title id="title">dscowboy junk</title>
+  <desc id="desc">Terminal output of dscowboy junk: a table of reclaimable caches with size, safety rating and location, totalling 88.8 GB.</desc>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace; font-size: 15px; }
+    .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+    .fg { fill: #e6edf3; } .dim { fill: #7d8590; } .ok { fill: #3fb950; } .warn { fill: #d29922; }
+    .acc { fill: #f5a524; font-weight: 700; } .head { fill: #7d8590; font-weight: 700; }
+  </style>
+  <rect width="1000" height="392" rx="14" fill="#0d1117"/>
+  <rect x="0.5" y="0.5" width="999" height="391" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
+  <path d="M0 14a14 14 0 0 1 14-14h972a14 14 0 0 1 14 14v26H0z" fill="#161b22"/>
+  <circle cx="24" cy="20" r="6" fill="#ff5f57"/><circle cx="44" cy="20" r="6" fill="#febc2e"/><circle cx="64" cy="20" r="6" fill="#28c840"/>
+  <text x="500" y="25" text-anchor="middle" class="sans" font-size="13" fill="#7d8590">dscowboy junk</text>
+
+  <g class="mono">
+    <text x="24" y="74"><tspan class="ok">$</tspan><tspan class="fg" x="42">dscowboy junk</tspan></text>
+    <text y="110" class="head"><tspan x="88" text-anchor="end">SIZE</tspan><tspan x="106">SAFETY</tspan><tspan x="184">WHAT</tspan><tspan x="376">WHERE / NOTE</tspan></text>
+    <text y="138"><tspan class="fg" x="88" text-anchor="end">14.1 GB</tspan><tspan class="ok" x="106">safe</tspan><tspan class="fg" x="184">Temporary files</tspan><tspan class="dim" x="376">~/AppData/Local/Temp · files in use are skipped</tspan></text>
+    <text y="164"><tspan class="fg" x="88" text-anchor="end">10.9 GB</tspan><tspan class="ok" x="106">safe</tspan><tspan class="fg" x="184">uv cache</tspan><tspan class="dim" x="376">~/AppData/Local/uv/cache · re-downloaded on demand</tspan></text>
+    <text y="190"><tspan class="fg" x="88" text-anchor="end">10.8 GB</tspan><tspan class="ok" x="106">safe</tspan><tspan class="fg" x="184">Go build cache</tspan><tspan class="dim" x="376">~/AppData/Local/go-build · rebuilt automatically</tspan></text>
+    <text y="216"><tspan class="fg" x="88" text-anchor="end">6.1 GB</tspan><tspan class="ok" x="106">safe</tspan><tspan class="fg" x="184">pip cache</tspan><tspan class="dim" x="376">~/AppData/Local/pip/Cache · re-downloaded on demand</tspan></text>
+    <text y="242"><tspan class="fg" x="88" text-anchor="end">5.7 GB</tspan><tspan class="ok" x="106">safe</tspan><tspan class="fg" x="184">npm cache</tspan><tspan class="dim" x="376">~/AppData/Local/npm-cache · re-downloaded on demand</tspan></text>
+    <text y="268"><tspan class="fg" x="88" text-anchor="end">4.3 GB</tspan><tspan class="warn" x="106">review</tspan><tspan class="fg" x="184">Docker reclaimable</tspan><tspan class="dim" x="376">unused images and build cache · volumes are kept</tspan></text>
+    <text x="106" y="294" class="dim">...</text>
+    <text x="24" y="334"><tspan class="acc">Reclaimable: 88.8 GB</tspan><tspan class="dim" dx="14">package-cache 71.6 GB · temp 14.1 GB · system 4.3 GB</tspan></text>
+    <text x="24" y="362"><tspan class="dim">Next:</tspan><tspan class="fg" dx="9">dscowboy clean</tspan><tspan class="dim" dx="14">builds a plan; nothing changes until you approve it</tspan></text>
+  </g>
+</svg>

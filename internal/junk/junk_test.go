@@ -296,3 +296,38 @@ func TestDevArtifactsFromSavedScan(t *testing.T) {
 		t.Fatalf("walk findings = %+v notes = %q", rep.Findings, rep.Notes)
 	}
 }
+
+func TestVenvNotesProjectAge(t *testing.T) {
+	root := t.TempDir()
+	venv := func(project string) {
+		mk(t, filepath.Join(root, project, ".venv", "pyvenv.cfg"), 10)
+		mk(t, filepath.Join(root, project, ".venv", "lib", "big.so"), 600<<10)
+	}
+	venv("idle")
+	mk(t, filepath.Join(root, "idle", "pyproject.toml"), 10)
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "idle", "pyproject.toml"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	venv("active")
+	mk(t, filepath.Join(root, "active", "app.py"), 10)
+	venv("unknown") // no project files to date it by
+
+	rep, err := Run(context.Background(), Options{Only: []string{"dev-artifacts"}, Roots: []string{root}}, DefaultContext(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := map[string]Finding{}
+	for _, f := range rep.Findings {
+		notes[filepath.Base(filepath.Dir(f.Path))] = f
+	}
+	if f := notes["idle"]; !strings.Contains(f.Note, "untouched for 90 days") || f.Safety != Review {
+		t.Errorf("idle venv = %q (%s)", f.Note, f.Safety)
+	}
+	if f := notes["active"]; !strings.Contains(f.Note, "in active use") {
+		t.Errorf("active venv = %q", f.Note)
+	}
+	if f := notes["unknown"]; strings.Contains(f.Note, "untouched") || strings.Contains(f.Note, "active") {
+		t.Errorf("undated venv = %q", f.Note)
+	}
+}

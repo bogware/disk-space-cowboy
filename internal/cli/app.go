@@ -127,6 +127,8 @@ func (a *App) Executor() *plan.Executor {
 	}
 	cache := a.ScanCache()
 	e.AfterChange = func() { _ = cache.Clear() }
+	plans := a.Plans()
+	e.Checkpoint = func(p *plan.Plan) { _ = plans.Save(p) }
 	return e
 }
 
