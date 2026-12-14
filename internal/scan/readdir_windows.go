@@ -71,10 +71,13 @@ func readDirIDs(dir string) ([]dirEntry, error) {
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
 
-	buf := make([]byte, 64<<10)
+	// The buffer must be 8-byte aligned, or Windows fails the call with
+	// ERROR_NOACCESS; a []byte (which may live on the stack) isn't always.
+	buf := make([]uint64, 8<<10)
+	base := unsafe.Pointer(&buf[0])
 	var out []dirEntry
 	for first := true; ; first = false {
-		err := windows.GetFileInformationByHandleEx(h, windows.FileIdBothDirectoryInfo, &buf[0], uint32(len(buf)))
+		err := windows.GetFileInformationByHandleEx(h, windows.FileIdBothDirectoryInfo, (*byte)(base), uint32(len(buf)*8))
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 			return out, nil
 		}
@@ -86,7 +89,7 @@ func readDirIDs(dir string) ([]dirEntry, error) {
 			return out, &fs.PathError{Op: "readdir", Path: dir, Err: err}
 		}
 		for off := 0; ; {
-			e := (*fileIDBothDirInfo)(unsafe.Pointer(&buf[off]))
+			e := (*fileIDBothDirInfo)(unsafe.Add(base, off))
 			if de, ok := toEntry(e); ok {
 				out = append(out, de)
 			}
@@ -116,6 +119,11 @@ func toEntry(e *fileIDBothDirInfo) (dirEntry, bool) {
 		de.skip = true
 	default:
 		de.size = e.EndOfFile
+		if a&(windows.FILE_ATTRIBUTE_SPARSE_FILE|windows.FILE_ATTRIBUTE_COMPRESSED) != 0 && e.AllocationSize < de.size {
+			// A sparse file (e.g. a preallocated, unfinished download) or a
+			// compressed one occupies less than its length.
+			de.size = e.AllocationSize
+		}
 		de.mod = time.Unix(0, (e.LastWriteTime-116444736000000000)*100)
 		de.cloud = a&cloudAttributes != 0
 		if de.size >= linkTrackMin {

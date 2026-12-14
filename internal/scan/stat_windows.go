@@ -16,6 +16,10 @@ func deviceID(fs.FileInfo) (uint64, bool) { return 0, false }
 // a FileInfo carries none, so the os.ReadDir fallback counts sizes per name.
 func inodeID(fs.FileInfo) ([2]uint64, uint64, bool) { return [2]uint64{}, 0, false }
 
+// diskSize is used only by the os.ReadDir fallback, which has no allocation
+// size; the listing in readdir_windows.go accounts for sparse files.
+func diskSize(info fs.FileInfo) int64 { return info.Size() }
+
 // SkipEntry reports whether a directory entry must not be scanned or acted on.
 // Symlinks and junctions/mount points are skipped. Other reparse points (Go
 // reports them as irregular), such as OneDrive cloud files, are real content

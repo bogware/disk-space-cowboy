@@ -46,7 +46,7 @@ func readDirGeneric(dir string, needDev bool) ([]dirEntry, error) {
 				de.err = err
 				break
 			}
-			de.size, de.mod, de.cloud = info.Size(), info.ModTime(), CloudOnly(info)
+			de.size, de.mod, de.cloud = diskSize(info), info.ModTime(), CloudOnly(info)
 			if id, nlink, ok := inodeID(info); ok && nlink > 1 {
 				de.id, de.linked = id, true
 			}

@@ -62,3 +62,33 @@ func TestReadDirMatchesOSReadDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSparseFilesCountWhatTheyOccupy(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "unfinished.download")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeSparse(f); err != nil {
+		f.Close()
+		t.Skip("sparse files unavailable:", err)
+	}
+	if err := f.Truncate(256 << 20); err != nil { // a 256 MB hole after the data
+		t.Fatal(err)
+	}
+	f.Close()
+	res, err := Run(context.Background(), Options{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalSize >= 8<<20 {
+		t.Fatalf("total %d: a sparse file was counted at its full length", res.TotalSize)
+	}
+	if res.TotalSize < 64<<10 {
+		t.Fatalf("total %d: the written part was not counted", res.TotalSize)
+	}
+}

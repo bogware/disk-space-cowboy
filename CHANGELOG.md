@@ -45,6 +45,10 @@ All notable changes are documented here. This project follows
   folder, so smaller files are still counted per name). Folders are listed
   with their file IDs in one call, and paths longer than 260 characters are
   scanned.
+- `scan` counts sparse files (such as preallocated, unfinished downloads) and
+  compressed files at the space they occupy instead of their length. On
+  one drive, a few hundred GB of mostly empty downloads had been counted in
+  full.
 
 ## [0.5.1] - 2026-12-12
 
