@@ -19,9 +19,12 @@ type artifactRule struct {
 	name    string
 	markers []string // sibling files (glob patterns); empty = always matches
 	inside  string   // a file that must exist inside the dir instead of a sibling
-	label   string
-	safety  string
-	note    string
+	// ageMarkers date the project when markers don't (rules matched by
+	// inside); the newest one is when the project was last worked on.
+	ageMarkers []string
+	label      string
+	safety     string
+	note       string
 }
 
 var artifactRules = []artifactRule{
@@ -32,8 +35,8 @@ var artifactRules = []artifactRule{
 	{name: ".mypy_cache", label: "mypy cache", safety: Safe},
 	{name: ".ruff_cache", label: "ruff cache", safety: Safe},
 	{name: ".tox", markers: []string{"tox.ini", "pyproject.toml", "setup.cfg"}, label: "tox environments", safety: Safe},
-	{name: ".venv", inside: "pyvenv.cfg", label: "Python virtualenv", safety: Review, note: "recreate and reinstall dependencies"},
-	{name: "venv", inside: "pyvenv.cfg", label: "Python virtualenv", safety: Review, note: "recreate and reinstall dependencies"},
+	{name: ".venv", inside: "pyvenv.cfg", ageMarkers: pythonProjectFiles, label: "Python virtualenv", safety: Review, note: "recreate and reinstall dependencies"},
+	{name: "venv", inside: "pyvenv.cfg", ageMarkers: pythonProjectFiles, label: "Python virtualenv", safety: Review, note: "recreate and reinstall dependencies"},
 	{name: "bin", markers: []string{"*.csproj", "*.fsproj", "*.vbproj"}, label: ".NET bin/", safety: Safe, note: "rebuilt by dotnet build"},
 	{name: "obj", markers: []string{"*.csproj", "*.fsproj", "*.vbproj"}, label: ".NET obj/", safety: Safe, note: "rebuilt by dotnet build"},
 	{name: ".next", markers: []string{"package.json"}, label: "Next.js build", safety: Safe},
@@ -50,6 +53,10 @@ var artifactRules = []artifactRule{
 	{name: "zig-cache", markers: []string{"build.zig"}, label: "Zig cache", safety: Safe},
 	{name: ".terraform", markers: []string{"*.tf"}, label: "Terraform providers", safety: Review, note: "re-downloaded by terraform init"},
 }
+
+// pythonProjectFiles change when a Python project's code or dependencies do.
+var pythonProjectFiles = []string{"pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg",
+	"Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "*.py"}
 
 const minArtifactSize = 512 << 10
 
@@ -81,7 +88,11 @@ func matchArtifact(dir, name string) *artifactRule {
 // marker files, as a proxy for when the project was last worked on.
 func projectAge(dir string, r *artifactRule) time.Time {
 	var newest time.Time
-	for _, m := range r.markers {
+	markers := r.markers
+	if len(markers) == 0 {
+		markers = r.ageMarkers
+	}
+	for _, m := range markers {
 		matches, _ := filepath.Glob(filepath.Join(dir, m))
 		for _, f := range matches {
 			if info, err := os.Stat(f); err == nil && info.ModTime().After(newest) {

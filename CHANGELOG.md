@@ -22,6 +22,12 @@ All notable changes are documented here. This project follows
   interrupted search keeps most of its work. `--fresh` reads every file again.
 - When stderr isn't a terminal (a log file, another program), long commands
   print a progress line every 30 seconds instead of staying silent.
+- A plan is saved after each action that runs, so an interrupted or killed
+  `plan apply` leaves it marked "partial" with the finished actions recorded;
+  applying it again offers only the rest.
+- Python virtualenvs found with `--root` say how long their project has been
+  idle (from `pyproject.toml`, `requirements*.txt`, lock files and `.py`
+  files next to them), and are "in active use" when that was recent.
 
 ### Fixed
 - Docker: the cleanup step now runs `docker system prune --all`, so it frees
