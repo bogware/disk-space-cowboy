@@ -160,6 +160,9 @@ func (a *App) warnf(format string, args ...any) {
 	fmt.Fprintf(a.Err, "%s %s\n", ui.Paint(ui.S.Warn, "warning:"), fmt.Sprintf(format, args...))
 }
 
+// progressEvery is how often progress is printed when stderr isn't a terminal.
+var progressEvery = 30 * time.Second
+
 // ErrNotInteractive is returned when approval is impossible.
 var ErrNotInteractive = errors.New("approval needs an interactive terminal")
 
@@ -238,9 +241,27 @@ type spinner struct {
 
 func (a *App) startSpinner(status func() string) *spinner {
 	s := &spinner{stop: make(chan struct{}), done: make(chan struct{})}
-	f, ok := a.Err.(*os.File)
-	if a.JSON || !ok || !term.IsTerminal(int(f.Fd())) {
+	if a.JSON {
 		close(s.done)
+		return s
+	}
+	f, ok := a.Err.(*os.File)
+	if !ok || !term.IsTerminal(int(f.Fd())) {
+		// Redirected output (a log, another program): no animation, but a
+		// plain progress line now and then so a long run doesn't look hung.
+		go func() {
+			defer close(s.done)
+			t := time.NewTicker(progressEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-s.stop:
+					return
+				case <-t.C:
+					fmt.Fprintf(a.Err, "%s %s\n", time.Now().Format("15:04:05"), status())
+				}
+			}
+		}()
 		return s
 	}
 	go func() {

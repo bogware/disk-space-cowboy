@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ func newDupesCmd(app *App) *cobra.Command {
 		count   int
 		exclude []string
 		explain bool
+		fresh   bool
 	)
 	cmd := &cobra.Command{
 		Use:     "dupes [path...]",
@@ -28,6 +30,11 @@ func newDupesCmd(app *App) *cobra.Command {
 		Short:   "Find duplicate files (and optionally plan their removal)",
 		Long: `Finds identical files by size, partial hash, then full SHA-256. Hard links
 are not counted as duplicates.
+
+Hashes are remembered between runs and reused while a file's size and
+modification time are unchanged, so a repeat or an interrupted search is much
+faster; --fresh reads every file again. On spinning hard disks files are read
+one at a time, which is far faster there than reading many at once.
 
 With --plan, every copy except one per group goes into a plan for the OS trash.
 --keep chooses the survivor: oldest (default), newest, shortest (path), or
@@ -65,8 +72,12 @@ path:<dir> to prefer copies inside a folder.`,
 				return fmt.Sprintf("Looking for duplicates: %s, %s files, %s hashed", prog.Stage.Load(),
 					ui.Count(prog.Files.Load()), ui.Count(prog.Hashed.Load()))
 			})
+			// Hashes are kept between runs, so a repeat or an interrupted
+			// search doesn't read unchanged files again.
+			cache := dupes.OpenHashCache(filepath.Join(app.CacheDir, "dupes-hashes.json.gz"))
+			cache.Rehash = fresh
 			res, err := dupes.Find(cmd.Context(), dupes.Options{Roots: roots, MinSize: min,
-				Exclude: append(append([]string(nil), app.Cfg.Scan.Exclude...), exclude...), Progress: prog})
+				Exclude: append(append([]string(nil), app.Cfg.Scan.Exclude...), exclude...), Progress: prog, Cache: cache})
 			sp.Stop()
 			if err != nil {
 				return err
@@ -99,12 +110,22 @@ path:<dir> to prefer copies inside a folder.`,
 	cmd.Flags().IntVarP(&count, "count", "n", 20, "groups to show")
 	cmd.Flags().StringSliceVar(&exclude, "exclude", nil, "glob patterns to skip")
 	cmd.Flags().BoolVar(&explain, "explain", false, "ask the AI to explain the results")
+	cmd.Flags().BoolVar(&fresh, "fresh", false, "hash every file again instead of reusing hashes of unchanged files")
 	return cmd
 }
 
 func renderDupes(app *App, res *dupes.Result, count int) {
+	notes := func() {
+		if len(res.Spinning) > 0 {
+			fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("Read one file at a time on spinning disks: %s.", strings.Join(res.Spinning, ", "))))
+		}
+		if res.Reused > 0 {
+			fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%s hash(es) reused from earlier runs (--fresh reads every file again).", ui.Count(res.Reused))))
+		}
+	}
 	if len(res.Groups) == 0 {
 		fmt.Fprintf(app.Out, "No duplicates among %s files (%s).\n", ui.Count(res.Scanned), res.Duration.Round(time.Millisecond))
+		notes()
 		app.say(ui.Flavor(app.Persona, "nothing-found"))
 		return
 	}
@@ -124,6 +145,7 @@ func renderDupes(app *App, res *dupes.Result, count int) {
 	if res.Aliases > 0 {
 		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%d hard-linked name(s) left out: they share storage, so removing one frees nothing.", res.Aliases)))
 	}
+	notes()
 	fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "Next: re-run with --plan to review trashing the extra copies."))
 	app.say(ui.Flavor(app.Persona, "dupes-found", ui.Bytes(res.Wasted)))
 }

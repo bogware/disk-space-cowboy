@@ -14,6 +14,14 @@ All notable changes are documented here. This project follows
   the last 24 hours when one covers the folder, instead of walking it again;
   each artifact is checked and measured on disk. `--fresh` walks the disk.
   The spinner shows how many project folders have been searched.
+- `dupes` reads files on spinning hard disks one at a time (two at a time
+  for the partial hash) instead of one per CPU core, which made the heads jump
+  between files. Drives are detected on Windows and Linux.
+- `dupes` remembers hashes between runs and reuses them while a file's size
+  and modification time are unchanged; they are saved every minute, so an
+  interrupted search keeps most of its work. `--fresh` reads every file again.
+- When stderr isn't a terminal (a log file, another program), long commands
+  print a progress line every 30 seconds instead of staying silent.
 
 ### Fixed
 - Docker: the cleanup step now runs `docker system prune --all`, so it frees

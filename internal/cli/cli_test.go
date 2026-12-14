@@ -420,3 +420,24 @@ func TestCleanSafeOnlyAndUnder(t *testing.T) {
 		t.Errorf("--all with --safe-only exit = %d", code)
 	}
 }
+
+func TestProgressLinesWhenNotATerminal(t *testing.T) {
+	defer func(d time.Duration) { progressEvery = d }(progressEvery)
+	progressEvery = 5 * time.Millisecond
+	var errw bytes.Buffer
+	app := &App{Err: &errw}
+	sp := app.startSpinner(func() string { return "hashing 3 files" })
+	time.Sleep(60 * time.Millisecond)
+	sp.Stop()
+	if !strings.Contains(errw.String(), "hashing 3 files\n") {
+		t.Errorf("no progress line written: %q", errw.String())
+	}
+	errw.Reset()
+	app.JSON = true
+	sp = app.startSpinner(func() string { return "x" })
+	time.Sleep(20 * time.Millisecond)
+	sp.Stop()
+	if errw.Len() != 0 {
+		t.Errorf("JSON mode wrote progress: %q", errw.String())
+	}
+}
