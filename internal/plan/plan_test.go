@@ -457,3 +457,51 @@ func TestCompactAction(t *testing.T) {
 		t.Fatal("compacting cannot be undone by dscowboy")
 	}
 }
+
+func TestApplySavesProgressAfterEachAction(t *testing.T) {
+	dir := t.TempDir()
+	g := NewGuard()
+	p := New("test", "test")
+	for _, name := range []string{"a", "b", "c"} {
+		d := filepath.Join(dir, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "f"), make([]byte, 10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.AddPath(g, KindDelete, d, "x", "x", -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewStore(t.TempDir())
+	if err := store.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := newTestExecutor(t)
+	// Interrupt the run after the first action, as Ctrl+C or a killed
+	// process would; the saved plan must already know what was done.
+	ctx, cancel := context.WithCancel(context.Background())
+	var saves int
+	e.Checkpoint = func(p *Plan) {
+		saves++
+		if err := store.Save(p); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+	}
+	e.Apply(ctx, p, []int{1, 2, 3}, nil)
+	if saves != 1 {
+		t.Fatalf("checkpoints = %d, want 1 (only actions that ran)", saves)
+	}
+	saved, err := store.Load(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != StatusPartial || !saved.Actions[0].Done || saved.Actions[1].Done {
+		t.Fatalf("saved status %s, done %v %v", saved.Status, saved.Actions[0].Done, saved.Actions[1].Done)
+	}
+	if n := len(saved.Remaining().Actions); n != 2 {
+		t.Errorf("remaining after interruption = %d, want 2", n)
+	}
+}

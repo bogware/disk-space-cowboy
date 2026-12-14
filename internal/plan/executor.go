@@ -55,6 +55,10 @@ type Executor struct {
 	Compact func(ctx context.Context, path string) (int64, error)
 	// AfterChange is called once after any action succeeded (e.g. to clear caches).
 	AfterChange func()
+	// Checkpoint, if set, is called after each action that ran, so the plan
+	// can be saved while a long run is in progress: if it is interrupted,
+	// the saved plan knows which actions are done.
+	Checkpoint func(*Plan)
 }
 
 // NewExecutor returns an executor wired to the real OS.
@@ -122,6 +126,13 @@ func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress 
 				r.Error = strings.TrimPrefix(r.Error+"; "+note, "; ")
 				rep.Results[len(rep.Results)-1] = r
 			}
+		}
+		if e.Checkpoint != nil && r.OK {
+			if p.Status == StatusPending {
+				// Until the run finishes, the plan is partly applied.
+				p.Status = StatusPartial
+			}
+			e.Checkpoint(p)
 		}
 		if progress != nil {
 			progress(a, r)
