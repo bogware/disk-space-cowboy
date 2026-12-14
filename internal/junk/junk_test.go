@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
@@ -221,5 +222,77 @@ func TestVDiskFindingsAreAdviceOnly(t *testing.T) {
 	}
 	if !KnownCommand([]string{"wsl", "--shutdown"}) || KnownCommand([]string{"wsl", "--unregister", "Ubuntu"}) {
 		t.Fatal("only wsl --shutdown may run")
+	}
+}
+
+func TestUnderKeepsOnlyFindingsInside(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "code", "web", "node_modules")
+	sibling := filepath.Join(dir, "codex", "node_modules") // shares a prefix, not a folder
+	fs := []Finding{
+		{Name: "in", Path: in},
+		{Name: "sibling", Path: sibling},
+		{Name: "command", Command: []string{"docker", "system", "prune"}},
+		{Name: "exact", Path: filepath.Join(dir, "code")},
+	}
+	got := Under(fs, []string{filepath.Join(dir, "code")})
+	var names []string
+	for _, f := range got {
+		names = append(names, f.Name)
+	}
+	if !slices.Equal(names, []string{"in", "exact"}) {
+		t.Fatalf("Under kept %v", names)
+	}
+	if !Within(in, dir+string(filepath.Separator)) {
+		t.Error("a folder given with a trailing separator should still contain its children")
+	}
+}
+
+func TestDevArtifactsFromSavedScan(t *testing.T) {
+	root := t.TempDir()
+	mk(t, filepath.Join(root, "web", "package.json"), 10)
+	mk(t, filepath.Join(root, "web", "node_modules", "a.js"), 600<<10)
+	mk(t, filepath.Join(root, "gone", "package.json"), 10)
+	mk(t, filepath.Join(root, "gone", "node_modules", "a.js"), 600<<10)
+	saved, err := scan.Run(context.Background(), scan.Options{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After the scan: one artifact disappears and a new one appears. The
+	// saved tree must not report the first; it cannot know about the second.
+	if err := os.RemoveAll(filepath.Join(root, "gone", "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	mk(t, filepath.Join(root, "new", "package.json"), 10)
+	mk(t, filepath.Join(root, "new", "node_modules", "a.js"), 600<<10)
+
+	var asked []string
+	opts := Options{Only: []string{"dev-artifacts"}, Roots: []string{root}, Progress: &Progress{},
+		SavedScan: func(r string) *scan.Result { asked = append(asked, r); return saved }}
+	rep, err := Run(context.Background(), opts, DefaultContext(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Path != filepath.Join(root, "web", "node_modules") {
+		t.Fatalf("findings = %+v", rep.Findings)
+	}
+	if rep.Findings[0].Size != 600<<10 {
+		t.Errorf("size = %d, want it measured on disk", rep.Findings[0].Size)
+	}
+	if len(asked) != 1 || len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "--fresh") {
+		t.Errorf("asked %v, notes %q", asked, rep.Notes)
+	}
+	if opts.Progress.Dirs.Load() == 0 {
+		t.Error("progress not counted")
+	}
+
+	// Without a saved scan the disk is walked and the new artifact is found.
+	opts.SavedScan = func(string) *scan.Result { return nil }
+	rep, err = Run(context.Background(), opts, DefaultContext(context.Background()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 2 || len(rep.Notes) != 0 {
+		t.Fatalf("walk findings = %+v notes = %q", rep.Findings, rep.Notes)
 	}
 }

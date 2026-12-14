@@ -129,3 +129,33 @@ func TestCategoryKnowsHardDiskImages(t *testing.T) {
 		t.Error("unknown extensions should be other")
 	}
 }
+
+func TestCacheCoveringFindsSmallestFreshScan(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "code")
+	write(t, filepath.Join(sub, "web", "a.bin"), 10, time.Now())
+	write(t, filepath.Join(root, "other", "b.bin"), 10, time.Now())
+	c := &Cache{Dir: t.TempDir(), TTL: time.Minute}
+	for _, r := range []string{root, sub} {
+		res, err := Run(context.Background(), Options{Root: r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Put(Options{Root: r}, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, ok := c.Covering(filepath.Join(sub, "web"), time.Hour)
+	if !ok || got.Root != sub || got.Find(filepath.Join(sub, "web")) == nil {
+		t.Fatalf("Covering(web) = %v, %v", got, ok)
+	}
+	if got, ok := c.Covering(filepath.Join(root, "other"), time.Hour); !ok || got.Root != root {
+		t.Fatalf("Covering(other) = %v, %v", got, ok)
+	}
+	if _, ok := c.Covering(t.TempDir(), time.Hour); ok {
+		t.Error("a folder outside every scan was covered")
+	}
+	if _, ok := c.Covering(sub, -time.Second); ok {
+		t.Error("a scan older than maxAge was used")
+	}
+}

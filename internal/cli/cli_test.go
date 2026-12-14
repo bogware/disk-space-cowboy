@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -359,5 +360,63 @@ func TestVDisksListsAndNeedsAdmin(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, "vdisks", "compact", "NoSuchDistro"); code != ExitUsage {
 		t.Fatalf("unknown disk name exit = %d", code)
+	}
+}
+
+func TestCleanSafeOnlyAndUnder(t *testing.T) {
+	cliEnv(t)
+	root := t.TempDir()
+	write := func(p string, size int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An idle project's build output is "safe"; an active one's is "review".
+	write(filepath.Join(root, "idle", "package.json"), 10)
+	write(filepath.Join(root, "idle", "node_modules", "a.js"), 2<<20)
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "idle", "package.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "active", "package.json"), 10)
+	write(filepath.Join(root, "active", "node_modules", "a.js"), 2<<20)
+
+	paths := func(args ...string) []string {
+		t.Helper()
+		code, out, errs := runCLI(t, append([]string{"--json", "clean", "dev-artifacts", "--root", root}, args...)...)
+		if code != ExitOK {
+			t.Fatalf("clean %v: exit %d: %s", args, code, errs)
+		}
+		if strings.Contains(out, "Nothing to clean up.") {
+			return nil
+		}
+		var p plan.Plan
+		if err := json.Unmarshal([]byte(out), &p); err != nil {
+			t.Fatalf("clean %v: %v\n%s", args, err, out)
+		}
+		var got []string
+		for _, a := range p.Actions {
+			got = append(got, filepath.Base(filepath.Dir(a.Path)))
+		}
+		return got
+	}
+	if got := paths(); len(got) != 2 {
+		t.Errorf("naming the detector should include review findings, got %v", got)
+	}
+	if got := paths("--safe-only"); len(got) != 1 || got[0] != "idle" {
+		t.Errorf("--safe-only = %v, want [idle]", got)
+	}
+	if got := paths("--under", filepath.Join(root, "active")); len(got) != 1 || got[0] != "active" {
+		t.Errorf("--under active = %v", got)
+	}
+	if got := paths("--under", t.TempDir()); len(got) != 0 {
+		t.Errorf("--under elsewhere = %v", got)
+	}
+	if code, _, _ := runCLI(t, "clean", "--all", "--safe-only"); code != ExitUsage {
+		t.Errorf("--all with --safe-only exit = %d", code)
 	}
 }

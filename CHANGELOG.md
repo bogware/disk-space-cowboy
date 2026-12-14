@@ -5,6 +5,16 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+- `junk --under` and `clean --under` keep only findings inside the given
+  folders, so a cleanup can be limited to one drive or project tree.
+- `clean --safe-only` leaves out "review" findings even when detectors are
+  named, e.g. `clean dev-artifacts --root E:\Code --safe-only`.
+- `junk --root` and `clean --root` locate build artifacts in a scan saved in
+  the last 24 hours when one covers the folder, instead of walking it again;
+  each artifact is checked and measured on disk. `--fresh` walks the disk.
+  The spinner shows how many project folders have been searched.
+
 ### Fixed
 - Docker: the cleanup step now runs `docker system prune --all`, so it frees
   the unused images `junk` counted as reclaimable (plans saved by 0.5 still

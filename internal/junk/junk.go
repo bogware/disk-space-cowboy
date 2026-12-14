@@ -13,9 +13,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bogware/disk-space-cowboy/internal/plan"
+	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
@@ -73,6 +75,19 @@ type Context struct {
 	Getenv func(string) string
 	// VDisks lists WSL and Docker Desktop virtual disks (Windows); nil finds none.
 	VDisks func(ctx context.Context) ([]vdisk.Disk, error)
+	// SavedScan and Progress come from Options.
+	SavedScan func(root string) *scan.Result
+	Progress  *Progress
+
+	mu    sync.Mutex
+	notes []string
+}
+
+// note records a line for Report.Notes.
+func (c *Context) note(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.notes = append(c.notes, fmt.Sprintf(format, args...))
 }
 
 // Options selects detectors.
@@ -82,6 +97,19 @@ type Options struct {
 	// Guard, when set, drops findings it protects and leaves protected items
 	// out of the size of clears that contain them.
 	Guard *plan.Guard
+	// Under, when set, keeps only findings whose path lies inside one of
+	// these folders; findings without a path (tool commands) are left out.
+	Under []string
+	// SavedScan, when set, returns a recent saved scan covering a root, so
+	// build artifacts can be found without walking the disk again.
+	SavedScan func(root string) *scan.Result
+	// Progress, when set, counts the folders searched for build artifacts.
+	Progress *Progress
+}
+
+// Progress exposes live counters for a spinner.
+type Progress struct {
+	Dirs atomic.Int64
 }
 
 // Report is the result of running detectors.
@@ -92,6 +120,8 @@ type Report struct {
 	Errors    map[string]string `json:"errors,omitempty"`
 	Total     int64             `json:"total"`
 	Duration  time.Duration     `json:"duration_ns"`
+	// Notes explain how the report was made, e.g. which saved scan it used.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // ByCategory sums actionable finding sizes per detector category.
@@ -143,6 +173,8 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 		c = DefaultContext(ctx)
 	}
 	c.Roots = opts.Roots
+	c.SavedScan = opts.SavedScan
+	c.Progress = opts.Progress
 	var dets []Detector
 	for _, d := range Applicable() {
 		if len(opts.Only) > 0 && !contains(opts.Only, d.ID) && !contains(opts.Only, d.Category) {
@@ -191,6 +223,11 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	rep.Notes = c.notes
+	if len(opts.Under) > 0 {
+		rep.Findings = Under(rep.Findings, opts.Under)
+		rep.Protected = Under(rep.Protected, opts.Under)
 	}
 	sort.SliceStable(rep.Findings, func(i, j int) bool {
 		if rep.Findings[i].Size != rep.Findings[j].Size {
@@ -292,6 +329,40 @@ func AddToPlan(p *plan.Plan, g *plan.Guard, findings []Finding, useTrash bool) [
 		}
 	}
 	return errs
+}
+
+// Under returns the findings whose path is one of dirs or lies inside one.
+// Findings without a path, such as tool commands, are dropped.
+func Under(findings []Finding, dirs []string) []Finding {
+	var out []Finding
+	for _, f := range findings {
+		if f.Path == "" {
+			continue
+		}
+		for _, d := range dirs {
+			if Within(f.Path, d) {
+				out = append(out, f)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Within reports whether path is dir or lies inside it. Paths compare
+// case-insensitively on Windows and macOS.
+func Within(path, dir string) bool {
+	path, dir = filepath.Clean(path), filepath.Clean(dir)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		path, dir = strings.ToLower(path), strings.ToLower(dir)
+	}
+	if path == dir {
+		return true
+	}
+	if !strings.HasSuffix(dir, string(filepath.Separator)) {
+		dir += string(filepath.Separator)
+	}
+	return strings.HasPrefix(path, dir)
 }
 
 func contains(xs []string, x string) bool {

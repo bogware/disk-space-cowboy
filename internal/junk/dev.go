@@ -100,10 +100,43 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 	}
 	var hits []hit
 	seenHit := map[string]bool{}
+	// consider records p if it is a build artifact and reports whether the
+	// search must not descend into it.
+	consider := func(p, name string) (skip bool) {
+		if c.Progress != nil {
+			c.Progress.Dirs.Add(1)
+		}
+		// Never reach into app bundles: deleting caches inside a signed
+		// .app breaks its code signature.
+		if strings.HasSuffix(strings.ToLower(name), ".app") || strings.HasSuffix(strings.ToLower(name), ".framework") {
+			return true
+		}
+		if r := matchArtifact(filepath.Dir(p), name); r != nil {
+			if !isDir(p) { // gone since a saved scan
+				return true
+			}
+			if !seenHit[strings.ToLower(p)] { // overlapping --root values
+				seenHit[strings.ToLower(p)] = true
+				hits = append(hits, hit{p, r, projectAge(filepath.Dir(p), r)})
+			}
+			return true
+		}
+		return name == ".git" || name == ".hg" || name == ".svn" || name == "$RECYCLE.BIN"
+	}
 	for _, root := range c.Roots {
 		root, err := filepath.Abs(root)
 		if err != nil {
 			continue
+		}
+		if c.SavedScan != nil {
+			if saved := c.SavedScan(root); saved != nil {
+				if node := saved.Find(root); node != nil {
+					c.note("Build artifacts under %s were located with the saved scan of %s from %s; sizes are measured now. Add --fresh to search the disk instead.",
+						root, saved.Root, saved.ScannedAt.Local().Format("Jan 2 15:04"))
+					walkSaved(c, root, node, consider)
+					continue
+				}
+			}
 		}
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -118,23 +151,7 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 			if !d.IsDir() || p == root {
 				return nil
 			}
-			if scan.SkipEntry(p, d) {
-				return fs.SkipDir
-			}
-			name := d.Name()
-			// Never reach into app bundles: deleting caches inside a signed
-			// .app breaks its code signature.
-			if strings.HasSuffix(strings.ToLower(name), ".app") || strings.HasSuffix(strings.ToLower(name), ".framework") {
-				return fs.SkipDir
-			}
-			if r := matchArtifact(filepath.Dir(p), name); r != nil {
-				if !seenHit[strings.ToLower(p)] { // overlapping --root values
-					seenHit[strings.ToLower(p)] = true
-					hits = append(hits, hit{p, r, projectAge(filepath.Dir(p), r)})
-				}
-				return fs.SkipDir
-			}
-			if name == ".git" || name == ".hg" || name == ".svn" || name == "$RECYCLE.BIN" {
+			if scan.SkipEntry(p, d) || consider(p, d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -178,4 +195,20 @@ func findDevArtifacts(c *Context) ([]Finding, error) {
 		}
 	}
 	return kept, c.Ctx.Err()
+}
+
+// walkSaved visits the folders below node, a saved scan's view of dir. Only
+// folders that still exist are considered, so a stale scan can miss new build
+// output but never reports something that is gone.
+func walkSaved(c *Context, dir string, node *scan.DirNode, consider func(p, name string) bool) {
+	for _, child := range node.Children {
+		if c.Ctx.Err() != nil {
+			return
+		}
+		p := filepath.Join(dir, child.Name)
+		if consider(p, child.Name) {
+			continue
+		}
+		walkSaved(c, p, child, consider)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,7 +39,76 @@ func (c *Cache) Get(opts Options) (*Result, bool) {
 	if c == nil || c.Dir == "" {
 		return nil, false
 	}
-	f, err := os.Open(c.path(opts))
+	r, ok := readResult(c.path(opts))
+	if !ok || time.Since(r.ScannedAt) > c.TTL {
+		return nil, false
+	}
+	return r, true
+}
+
+// Covering returns the smallest saved scan, at most maxAge old, whose tree
+// contains path. Scans are kept until a plan changes the disk, so this can
+// return one older than the cache TTL.
+func (c *Cache) Covering(path string, maxAge time.Duration) (*Result, bool) {
+	if c == nil || c.Dir == "" {
+		return nil, false
+	}
+	ents, err := os.ReadDir(filepath.Join(c.Dir, "scans"))
+	if err != nil {
+		return nil, false
+	}
+	type file struct {
+		path string
+		size int64
+	}
+	var files []file
+	for _, e := range ents {
+		info, err := e.Info()
+		if err != nil || !strings.HasSuffix(e.Name(), ".json.gz") || time.Since(info.ModTime()) > maxAge {
+			continue
+		}
+		files = append(files, file{filepath.Join(c.Dir, "scans", e.Name()), info.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].size < files[j].size })
+	for _, f := range files {
+		root, ok := peekRoot(f.path)
+		if !ok || !(&Result{Root: root}).Contains(path) {
+			continue
+		}
+		r, ok := readResult(f.path)
+		if ok && time.Since(r.ScannedAt) <= maxAge && r.Tree != nil {
+			return r, true
+		}
+	}
+	return nil, false
+}
+
+// peekRoot reads only the root of a saved scan, which is the first field.
+func peekRoot(path string) (string, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return "", false
+	}
+	defer zr.Close()
+	dec := json.NewDecoder(zr)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", false
+	}
+	if t, err := dec.Token(); err != nil || t != "root" {
+		return "", false
+	}
+	t, err := dec.Token()
+	root, ok := t.(string)
+	return root, err == nil && ok
+}
+
+func readResult(path string) (*Result, bool) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
 	}
@@ -50,9 +120,6 @@ func (c *Cache) Get(opts Options) (*Result, bool) {
 	defer zr.Close()
 	var r Result
 	if err := json.NewDecoder(zr).Decode(&r); err != nil {
-		return nil, false
-	}
-	if time.Since(r.ScannedAt) > c.TTL {
 		return nil, false
 	}
 	return &r, true
