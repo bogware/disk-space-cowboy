@@ -12,8 +12,8 @@ import (
 // SkipEntry), so a device check is unnecessary.
 func deviceID(fs.FileInfo) (uint64, bool) { return 0, false }
 
-// Hard links are rare on Windows and the identity needs an extra handle open
-// per file; sizes are counted per name.
+// The scanner gets file IDs while listing folders (see readdir_windows.go);
+// a FileInfo carries none, so the os.ReadDir fallback counts sizes per name.
 func inodeID(fs.FileInfo) ([2]uint64, uint64, bool) { return [2]uint64{}, 0, false }
 
 // SkipEntry reports whether a directory entry must not be scanned or acted on.

@@ -46,14 +46,17 @@ Reclaimable: 88.8 GB  (package-cache 71.6 GB · temp 14.1 GB · system 4.3 GB ·
   NuGet, Composer, Bun, Homebrew, Conda), Docker, Hugging Face and other ML caches,
   Xcode, GPU shader caches, crash dumps and old installers in Downloads. With
   `--root`, they also find `node_modules`, `target/`, `.venv` and other build
-  output in your project folders.
+  output in your project folders, using a recent `scan` of them when there is one
+  instead of walking the disk again. `--under` limits a report or cleanup to one
+  drive or folder.
 - **Shrink WSL and Docker disks (Windows).** WSL distributions and Docker Desktop
   keep Linux files in `.vhdx` images that grow but never shrink. `vdisks` finds
   them and shows how to compact them; from an Administrator terminal,
   `vdisks compact` does it for you after you approve.
 - **Find duplicates.** `dupes` groups files by size, then by a partial hash, then
   by a full SHA-256, so no two files are called duplicates unless their bytes
-  match. Hard links aren't counted twice.
+  match. Hard links aren't counted twice. Hashes are remembered between runs, and
+  spinning hard disks are read one file at a time, which is far faster there.
 - **Fix it safely.** `clean`, `dupes --plan` and `trash` all follow the same
   plan → approve → execute flow, with a journal and `undo`.
 - **Check disk health.** `health` reads SMART data through `smartctl` when it's
@@ -98,6 +101,7 @@ dscowboy                       # overview: volumes and where to start
 dscowboy junk                  # find reclaimable junk
 dscowboy junk --root ~/code    # ...including node_modules, target/, .venv
 dscowboy clean                 # review and run a plan for the safe findings
+dscowboy clean dev-artifacts --root ~/code --safe-only   # build output only, safe items
 dscowboy dupes ~/Pictures      # find duplicate files
 dscowboy dupes ~/Pictures --plan --keep oldest
 dscowboy scan ~ --depth 3      # what's taking the space
@@ -121,11 +125,11 @@ Run `dscowboy <command> --help` for every option.
 | | `top [path]` | Largest files (`-n`, `--min-size`). |
 | | `types [path]` | Usage by category and extension. |
 | | `stale [path]` | Big files not modified in N days (`--days`, `--min-size`). |
-| | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--list`). |
-| | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`). |
+| | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--under`, `--fresh`, `--list`). |
+| | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`, `--fresh`). |
 | | `vdisks [compact]` | WSL and Docker Desktop virtual disks, and compacting them (Windows). |
 | | `health` | SMART status, temperature, wear and errors. |
-| Fix | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--trash`, `--dry-run`). |
+| Fix | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--safe-only`, `--under`, `--trash`, `--dry-run`). |
 | | `trash <path...>` | Move files to the OS trash after approval (`--permanent`). |
 | | `plan list\|show\|apply\|rm` | Manage saved plans. |
 | | `undo [plan-id]` | Restore what a plan moved to the trash. |

@@ -189,10 +189,10 @@ func (s *scanner) walk(dir string, node *DirNode) {
 	if s.ctx.Err() != nil {
 		return
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readDir(dir, s.opts.OneFileSystem && s.rootDev != 0)
 	if err != nil {
 		s.recordErr(err)
-		// ReadDir may return partial results along with an error.
+		// readDir may return partial results along with an error.
 	}
 	if s.opts.Progress != nil {
 		s.opts.Progress.Dirs.Add(1)
@@ -208,42 +208,38 @@ func (s *scanner) walk(dir string, node *DirNode) {
 	threshold := s.largestThreshold()
 
 	for _, e := range entries {
-		name := e.Name()
+		name := e.name
 		full := filepath.Join(dir, name)
 		if s.excluded(name, full) {
 			continue
 		}
-		if SkipEntry(full, e) {
+		if e.skip {
 			continue // never follow links, junctions or special files
 		}
-		if e.IsDir() {
-			if s.opts.OneFileSystem && s.rootDev != 0 {
-				if info, err := e.Info(); err == nil {
-					if dev, ok := deviceID(info); ok && dev != s.rootDev {
-						s.mu.Lock()
-						s.skipped = append(s.skipped, full)
-						s.mu.Unlock()
-						continue
-					}
-				}
+		if e.dir {
+			if e.devOK && s.opts.OneFileSystem && s.rootDev != 0 && e.dev != s.rootDev {
+				s.mu.Lock()
+				s.skipped = append(s.skipped, full)
+				s.mu.Unlock()
+				continue
 			}
 			child := &DirNode{Name: name}
 			subdirs = append(subdirs, full)
 			subnodes = append(subnodes, child)
 			continue
 		}
-		info, err := e.Info()
-		if err != nil {
-			s.recordErr(err)
+		if e.err != nil {
+			s.recordErr(e.err)
 			continue
 		}
-		size := info.Size()
-		if CloudOnly(info) {
+		size := e.size
+		if e.cloud {
 			continue // placeholder (e.g. OneDrive online-only): uses no local space
 		}
-		if id, nlink, ok := inodeID(info); ok && nlink > 1 && s.seenBefore(id) {
+		if e.linked && s.seenBefore(e.id) {
 			continue // another hard link to this file was already counted
 		}
+		modTime := e.mod
 		node.ownSize += size
 		node.ownFiles++
 		ext := extOf(name)
@@ -255,10 +251,10 @@ func (s *scanner) walk(dir string, node *DirNode) {
 		ts.Size += size
 		ts.Count++
 		if size >= threshold {
-			localLargest = append(localLargest, FileEntry{Path: full, Size: size, ModTime: info.ModTime()})
+			localLargest = append(localLargest, FileEntry{Path: full, Size: size, ModTime: modTime})
 		}
-		if size >= s.opts.StaleMinSize && info.ModTime().Before(s.staleCut) {
-			localStale = append(localStale, FileEntry{Path: full, Size: size, ModTime: info.ModTime()})
+		if size >= s.opts.StaleMinSize && modTime.Before(s.staleCut) {
+			localStale = append(localStale, FileEntry{Path: full, Size: size, ModTime: modTime})
 		}
 		if s.opts.Progress != nil {
 			s.opts.Progress.Files.Add(1)

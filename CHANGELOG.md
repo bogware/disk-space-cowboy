@@ -40,6 +40,11 @@ All notable changes are documented here. This project follows
   "shrinking 0 B/day".
 - `--help` for `--diff` and `--include` no longer shows a stray argument name.
 - Hard disk images (`.hdd`, `.hda`, `.chd`) are counted as disk images.
+- Windows: `scan` counts a hard-linked file once instead of once per name
+  (files of 64 KB or more; NTFS doesn't report link counts while listing a
+  folder, so smaller files are still counted per name). Folders are listed
+  with their file IDs in one call, and paths longer than 260 characters are
+  scanned.
 
 ## [0.5.1] - 2026-12-12
 
