@@ -38,6 +38,24 @@ type Progress struct {
 	Bytes atomic.Int64
 }
 
+// RecentWindows are the ages a scan tracks recent writes for: per folder,
+// the bytes of files modified within each window before the scan, and the
+// largest such files.
+var RecentWindows = [nRecent]time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour}
+
+const nRecent = 3
+
+// RecentWindow returns the index of the smallest tracked window covering
+// age, and false when age is longer than all of them.
+func RecentWindow(age time.Duration) (int, bool) {
+	for i, w := range RecentWindows {
+		if age <= w {
+			return i, true
+		}
+	}
+	return nRecent - 1, false
+}
+
 // DirNode is one directory in the size tree.
 type DirNode struct {
 	Name     string     `json:"name"`
@@ -45,9 +63,21 @@ type DirNode struct {
 	Files    int64      `json:"files"`
 	Dirs     int64      `json:"dirs"`
 	Children []*DirNode `json:"children,omitempty"`
+	// Recent holds, per RecentWindows entry, the bytes of files in this tree
+	// modified within that window before the scan; nil when there are none.
+	Recent []int64 `json:"recent,omitempty"`
 
-	ownSize  int64
-	ownFiles int64
+	ownSize   int64
+	ownFiles  int64
+	ownRecent [nRecent]int64
+}
+
+// RecentBytes returns the bytes in n written within window i.
+func (n *DirNode) RecentBytes(i int) int64 {
+	if n == nil || i < 0 || i >= len(n.Recent) {
+		return 0
+	}
+	return n.Recent[i]
 }
 
 // FileEntry is a file reference with size and modification time.
@@ -78,6 +108,9 @@ type Result struct {
 	Stale        []FileEntry   `json:"stale_files"`
 	StaleAfter   time.Duration `json:"stale_after_ns"`
 	Types        []TypeStat    `json:"types"`
+	// RecentFiles holds, per RecentWindows entry, the largest files
+	// modified within it. Nil in scans saved before it was tracked.
+	RecentFiles  [][]FileEntry `json:"recent_files,omitempty"`
 	Errors       int64         `json:"errors"`
 	ErrorSamples []string      `json:"error_samples,omitempty"`
 	Skipped      []string      `json:"skipped,omitempty"`
@@ -95,6 +128,8 @@ type scanner struct {
 	mu         sync.Mutex
 	largest    fileHeap
 	stale      fileHeap
+	recent     [nRecent]fileHeap
+	recentCut  [nRecent]time.Time
 	types      map[string]*TypeStat
 	errs       int64
 	errSamples []string
@@ -145,6 +180,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		seenInodes: map[[2]uint64]struct{}{},
 		staleCut:   time.Now().Add(-opts.StaleAfter),
 	}
+	for i, w := range RecentWindows {
+		s.recentCut[i] = time.Now().Add(-w)
+	}
 	if dev, ok := deviceID(info); ok {
 		s.rootDev = dev
 	}
@@ -169,10 +207,14 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		Tree:         tree,
 		LargestFiles: s.largest.sorted(),
 		Stale:        s.stale.sorted(),
+		RecentFiles:  make([][]FileEntry, nRecent),
 		StaleAfter:   opts.StaleAfter,
 		Errors:       s.errs,
 		ErrorSamples: s.errSamples,
 		Skipped:      s.skipped,
+	}
+	for i := range s.recent {
+		res.RecentFiles[i] = s.recent[i].sorted()
 	}
 	for _, t := range s.types {
 		res.Types = append(res.Types, *t)
@@ -201,11 +243,12 @@ func (s *scanner) walk(dir string, node *DirNode) {
 	var (
 		localLargest []FileEntry
 		localStale   []FileEntry
+		localRecent  [nRecent][]FileEntry
 		localTypes   = map[string]*TypeStat{}
 		subdirs      []string
 		subnodes     []*DirNode
 	)
-	threshold := s.largestThreshold()
+	threshold, recentMin := s.thresholds()
 
 	for _, e := range entries {
 		name := e.name
@@ -256,6 +299,15 @@ func (s *scanner) walk(dir string, node *DirNode) {
 		if size >= s.opts.StaleMinSize && modTime.Before(s.staleCut) {
 			localStale = append(localStale, FileEntry{Path: full, Size: size, ModTime: modTime})
 		}
+		for i, cut := range s.recentCut {
+			if !modTime.After(cut) {
+				continue // a wider window may still hold it
+			}
+			node.ownRecent[i] += size
+			if size >= recentMin[i] {
+				localRecent[i] = append(localRecent[i], FileEntry{Path: full, Size: size, ModTime: modTime})
+			}
+		}
 		if s.opts.Progress != nil {
 			s.opts.Progress.Files.Add(1)
 			s.opts.Progress.Bytes.Add(size)
@@ -263,7 +315,7 @@ func (s *scanner) walk(dir string, node *DirNode) {
 	}
 	node.Children = subnodes
 
-	s.merge(localLargest, localStale, localTypes)
+	s.merge(localLargest, localStale, localRecent, localTypes)
 
 	for i, sub := range subdirs {
 		s.wg.Add(1)
@@ -291,20 +343,33 @@ func (s *scanner) seenBefore(id [2]uint64) bool {
 	return false
 }
 
-func (s *scanner) largestThreshold() int64 {
+// thresholds returns the smallest size that can still enter the largest
+// files list, and each recent files list.
+func (s *scanner) thresholds() (largest int64, recent [nRecent]int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.largest) < s.opts.TopFiles {
-		return 0
+	min := func(h fileHeap) int64 {
+		if len(h) < s.opts.TopFiles {
+			return 0
+		}
+		return h[0].Size
 	}
-	return s.largest[0].Size
+	for i := range s.recent {
+		recent[i] = min(s.recent[i])
+	}
+	return min(s.largest), recent
 }
 
-func (s *scanner) merge(largest, stale []FileEntry, types map[string]*TypeStat) {
+func (s *scanner) merge(largest, stale []FileEntry, recent [nRecent][]FileEntry, types map[string]*TypeStat) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range largest {
 		s.largest.pushBounded(f, s.opts.TopFiles)
+	}
+	for i := range recent {
+		for _, f := range recent[i] {
+			s.recent[i].pushBounded(f, s.opts.TopFiles)
+		}
 	}
 	for _, f := range stale {
 		s.stale.pushBounded(f, s.opts.TopStale)
@@ -350,11 +415,19 @@ func finalize(n *DirNode) {
 	n.Size = n.ownSize
 	n.Files = n.ownFiles
 	n.Dirs = 0
+	recent := n.ownRecent
 	for _, c := range n.Children {
 		finalize(c)
 		n.Size += c.Size
 		n.Files += c.Files
 		n.Dirs += c.Dirs + 1
+		for i, b := range c.Recent {
+			recent[i] += b
+		}
+	}
+	n.Recent = nil
+	if recent != ([nRecent]int64{}) {
+		n.Recent = recent[:]
 	}
 	sort.Slice(n.Children, func(i, j int) bool { return n.Children[i].Size > n.Children[j].Size })
 }

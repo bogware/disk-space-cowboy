@@ -59,8 +59,11 @@ type Config struct {
 	Scan            ScanConfig                `yaml:"scan,omitempty" json:"scan,omitempty"`
 	ProtectedPaths  []string                  `yaml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
 	// Protect switches built-in protection sets (see ProtectSets) on or off.
-	Protect   map[string]bool `yaml:"protect,omitempty" json:"protect,omitempty"`
-	StaleDays int             `yaml:"stale_days,omitempty" json:"stale_days,omitempty"`
+	Protect map[string]bool `yaml:"protect,omitempty" json:"protect,omitempty"`
+	// IdleDays sets, per protection set, how many days its items must sit
+	// untouched before a cleanup that includes the set offers them.
+	IdleDays  map[string]int `yaml:"idle_days,omitempty" json:"idle_days,omitempty"`
+	StaleDays int            `yaml:"stale_days,omitempty" json:"stale_days,omitempty"`
 }
 
 // DefaultModels are the balanced-tier models used when none is configured.
@@ -149,6 +152,14 @@ func (c *Config) Validate() error {
 	for id := range c.Protect {
 		if LookupProtectSet(id) == nil {
 			return fmt.Errorf("unknown protect set %q (known: %s)", id, strings.Join(ProtectSetIDs(), ", "))
+		}
+	}
+	for id, n := range c.IdleDays {
+		if LookupProtectSet(id) == nil {
+			return fmt.Errorf("idle_days: unknown protect set %q (known: %s)", id, strings.Join(ProtectSetIDs(), ", "))
+		}
+		if n <= 0 {
+			return fmt.Errorf("idle_days.%s must be a positive number of days", id)
 		}
 	}
 	if c.Scan.CacheTTL != "" {
@@ -254,6 +265,18 @@ func (c *Config) Set(key, value string) error {
 			c.Protect = map[string]bool{}
 		}
 		c.Protect[parts[1]] = b
+	case len(parts) == 2 && parts[0] == "idle_days":
+		if LookupProtectSet(parts[1]) == nil {
+			return fmt.Errorf("unknown protect set %q (known: %s)", parts[1], strings.Join(ProtectSetIDs(), ", "))
+		}
+		var n int
+		if _, err := fmt.Sscanf(value, "%d", &n); err != nil || n <= 0 {
+			return fmt.Errorf("idle_days.%s must be a positive number of days", parts[1])
+		}
+		if c.IdleDays == nil {
+			c.IdleDays = map[string]int{}
+		}
+		c.IdleDays[parts[1]] = n
 	case len(parts) == 3 && parts[0] == "providers":
 		if !knownProvider(parts[1]) {
 			return fmt.Errorf("unknown provider %q", parts[1])
@@ -294,6 +317,9 @@ func Keys() []string {
 	k := []string{"persona", "default_provider", "stale_days", "scan.cache_ttl", "scan.one_file_system"}
 	for _, id := range ProtectSetIDs() {
 		k = append(k, "protect."+id)
+	}
+	for _, id := range ProtectSetIDs() {
+		k = append(k, "idle_days."+id)
 	}
 	var pk []string
 	for _, p := range ProviderNames {

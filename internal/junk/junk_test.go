@@ -331,3 +331,109 @@ func TestVenvNotesProjectAge(t *testing.T) {
 		t.Errorf("undated venv = %q", f.Note)
 	}
 }
+
+// scratchTemp builds a temp folder with an idle and an active Claude Code
+// session, task output, and an old temp file. Sizes: idle session 3000,
+// active session 2000 (one old, one fresh file), task output 500, temp 100.
+func scratchTemp(t *testing.T) (tmp string, c *Context) {
+	t.Helper()
+	tmp = t.TempDir()
+	old := time.Now().Add(-10 * day)
+	files := map[string]int{
+		filepath.Join(tmp, "claude", "s", "111", "scratchpad", "clone", "big.bin"): 3000,
+		filepath.Join(tmp, "claude", "s", "222", "scratchpad", "clone", "old.bin"): 1000,
+		filepath.Join(tmp, "claude", "s", "222", "scratchpad", "notes.md"):         1000,
+		filepath.Join(tmp, "claude", "abc123", "sess-1", "tasks", "out.txt"):       500,
+		filepath.Join(tmp, "stale.tmp"):                                            100,
+	}
+	for f, n := range files {
+		mk(t, f, n)
+	}
+	_ = filepath.WalkDir(tmp, func(p string, _ os.DirEntry, _ error) error { return os.Chtimes(p, old, old) })
+	now := time.Now()
+	_ = os.Chtimes(filepath.Join(tmp, "claude", "s", "222", "scratchpad", "notes.md"), now, now)
+	c = DefaultContext(context.Background())
+	c.TempDir = tmp
+	c.Home = t.TempDir()
+	c.Getenv = func(string) string { return "" }
+	return tmp, c
+}
+
+func TestClaudeScratchOffersIdleSessionsWhole(t *testing.T) {
+	tmp, c := scratchTemp(t)
+	rep, err := Run(context.Background(), Options{Only: []string{"claude-scratchpad", "temp"}, Guard: plan.NewGuard()}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch, temp *Finding
+	for i := range rep.Findings {
+		switch rep.Findings[i].Detector {
+		case "claude-scratchpad":
+			scratch = &rep.Findings[i]
+		case "temp":
+			temp = &rep.Findings[i]
+		}
+	}
+	if scratch == nil || temp == nil {
+		t.Fatalf("findings = %+v", rep.Findings)
+	}
+	if scratch.Size != 3500 || scratch.Held != 5500 || scratch.Depth != 2 || scratch.Safety != Review {
+		t.Errorf("scratchpad = %+v", *scratch)
+	}
+	if !strings.Contains(scratch.Note, "2 session folder(s) untouched for 5 days") || !strings.Contains(scratch.Note, "1 newer kept whole") {
+		t.Errorf("note = %q", scratch.Note)
+	}
+	// The temp clear leaves Claude's folder to its own detector.
+	if temp.Size != 100 || len(temp.Except) != 1 || temp.Except[0] != filepath.Join(tmp, "claude") {
+		t.Errorf("temp = %+v", *temp)
+	}
+	// Both fit in one plan without overlapping.
+	p := plan.New("t", "t")
+	if errs := AddToPlan(p, plan.NewGuard(), []Finding{*temp, *scratch}, false); len(errs) > 0 {
+		t.Fatalf("AddToPlan: %v", errs)
+	}
+	if p.Actions[1].Depth != 2 || p.TotalSize() != 3600 {
+		t.Errorf("actions = %+v", p.Actions)
+	}
+}
+
+func TestClaudeScratchIdleDaysOverride(t *testing.T) {
+	_, c := scratchTemp(t)
+	// Only things untouched for 20 days count: nothing here is that old.
+	rep, err := Run(context.Background(), Options{Only: []string{"claude-scratchpad"}, Guard: plan.NewGuard(),
+		Idle: map[string]time.Duration{"claude-scratchpad": 20 * day}}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 0 {
+		t.Errorf("findings with a 20-day idle rule = %+v", rep.Findings)
+	}
+}
+
+// While protected, the scratchpad is reported with its full size and what
+// could be cleared, but offered for nothing.
+func TestClaudeScratchProtectedReportsSize(t *testing.T) {
+	tmp, c := scratchTemp(t)
+	g := plan.NewGuard()
+	g.ProtectNamed(filepath.Join(tmp, "claude"), "Claude Code scratchpad")
+	rep, err := Run(context.Background(), Options{Only: []string{"claude-scratchpad", "temp"}, Guard: g}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Protected) != 1 {
+		t.Fatalf("protected = %+v", rep.Protected)
+	}
+	pr := rep.Protected[0]
+	if pr.Held != 5500 || pr.Size != 3500 || !strings.Contains(pr.Note, "protected: Claude Code scratchpad") ||
+		!strings.Contains(pr.Note, "untouched for 5 days") {
+		t.Errorf("protected finding = %+v", pr)
+	}
+	if rep.Total != 100 {
+		t.Errorf("total = %d, want only the temp file", rep.Total)
+	}
+	for _, f := range rep.Findings {
+		if f.Detector == "temp" && !strings.Contains(f.Note, "keeps Claude Code scratchpad") {
+			t.Errorf("temp note = %q", f.Note)
+		}
+	}
+}

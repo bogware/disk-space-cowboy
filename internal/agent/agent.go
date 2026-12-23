@@ -29,6 +29,9 @@ type Deps struct {
 	Plans     *plan.Store
 	Executor  *plan.Executor
 	Exclude   []string
+	// Idle is how long each protection set's items must sit untouched
+	// before junk offers them (only matters for sets switched off).
+	Idle map[string]time.Duration
 }
 
 // Approver asks the human to approve a plan and returns approved action IDs.

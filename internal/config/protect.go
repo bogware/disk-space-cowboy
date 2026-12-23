@@ -9,14 +9,18 @@ import (
 )
 
 // ProtectSet is a named group of paths that dscowboy keeps away from by
-// default. Each set can be switched off in the config (protect.<id>: false)
-// or for one run with --include <id>.
+// default. Each set can be switched off in the config (protect.<id>: false),
+// for one run with --include <id>, or for one cleanup by naming its detector
+// (which has the set's ID), as in `dscowboy clean claude-scratchpad`.
 type ProtectSet struct {
 	ID          string
 	Name        string
 	Description string
 	// Default is whether the set is protected when the config says nothing.
 	Default bool
+	// IdleDays is how long the set's items must sit untouched before a
+	// cleanup that includes the set offers them (config: idle_days.<id>).
+	IdleDays int
 	// Paths resolves the set's files and folders on this machine.
 	Paths func() []string
 }
@@ -28,16 +32,18 @@ var ProtectSets = []ProtectSet{
 		Name: "Claude Code sessions",
 		Description: "Claude Code conversation transcripts, checkpoints and prompt history " +
 			"(what --resume and rewind need). Claude Code prunes old ones itself (cleanupPeriodDays).",
-		Default: true,
-		Paths:   claudeSessionPaths,
+		Default:  true,
+		IdleDays: 30,
+		Paths:    claudeSessionPaths,
 	},
 	{
 		ID:   "claude-scratchpad",
 		Name: "Claude Code scratchpad",
 		Description: "Claude Code's temp folders: session scratchpads, background task output, " +
-			"extracted skills and screenshots. Otherwise cleared with temp files.",
-		Default: true,
-		Paths:   claudeScratchPaths,
+			"extracted skills and screenshots. Each session's folder is cleared whole or kept whole.",
+		Default:  true,
+		IdleDays: 5,
+		Paths:    claudeScratchPaths,
 	},
 }
 
@@ -71,6 +77,18 @@ func (c *Config) Protected(id string) bool {
 	return false
 }
 
+// Idle returns how many days the set id's items must sit untouched before a
+// cleanup offers them: idle_days.<id> from the config, else the set's default.
+func (c *Config) Idle(id string) int {
+	if n := c.IdleDays[id]; n > 0 {
+		return n
+	}
+	if s := LookupProtectSet(id); s != nil && s.IdleDays > 0 {
+		return s.IdleDays
+	}
+	return 30
+}
+
 // ClaudeConfigDir returns Claude Code's config folder ($CLAUDE_CONFIG_DIR or ~/.claude).
 func ClaudeConfigDir() string {
 	if v := os.Getenv("CLAUDE_CONFIG_DIR"); v != "" {
@@ -97,9 +115,20 @@ func claudeSessionPaths() []string {
 }
 
 func claudeScratchPaths() []string {
-	bases := []string{filepath.Clean(os.TempDir())}
-	if runtime.GOOS != "windows" && bases[0] != "/tmp" {
+	bases := []string{os.TempDir()}
+	if runtime.GOOS != "windows" {
 		bases = append(bases, "/tmp")
+	}
+	return ClaudeScratchPathsIn(bases...)
+}
+
+// ClaudeScratchPathsIn lists Claude Code's temp folders in the given temp
+// folders: <tmp>/claude, which holds a folder per session in each of its
+// subfolders, and <tmp>/claude-* (e.g. browser screenshots).
+func ClaudeScratchPathsIn(tmps ...string) []string {
+	var bases []string
+	for _, t := range tmps {
+		bases = append(bases, filepath.Clean(t))
 	}
 	seen := map[string]bool{}
 	var out []string

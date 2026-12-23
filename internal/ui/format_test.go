@@ -47,3 +47,16 @@ func TestSanitize(t *testing.T) {
 		}
 	}
 }
+
+func TestFullIn(t *testing.T) {
+	for days, want := range map[float64]string{
+		0.01: "full within the hour",
+		0.4:  "full in ~10 hours",
+		1.2:  "full in ~1 day",
+		6.6:  "full in ~7 days",
+	} {
+		if got := FullIn(days); got != want {
+			t.Errorf("FullIn(%v) = %q, want %q", days, got, want)
+		}
+	}
+}

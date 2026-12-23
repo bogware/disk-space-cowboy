@@ -74,8 +74,18 @@ directory itself, OS directories (`C:\Windows`, `C:\Program Files*`, `/System`,
 **Protected sets** (`config.ProtectSets`) are named groups of app data added to
 the guard as labelled trees: `claude-sessions` (Claude Code transcripts,
 checkpoints, prompt history) and `claude-scratchpad` (Claude Code's temp
-folders). Both are on by default; `protect.<id>: false` in the config or
-`--include <id>` for one run switches one off.
+folders). Both are on by default; `protect.<id>: false` in the config,
+`--include <id>` for one run, or naming the set's detector (which shares its
+ID, as in `clean claude-scratchpad`; never a category) switches one off.
+
+Each set has an idle period (`ProtectSet.IdleDays`, `idle_days.<id>` in the
+config, `--idle-days` per run): its detector offers only what has sat
+untouched that long, as a `clear` whose `Depth` makes each unit go whole or
+stay whole (`Depth: 2` on `<temp>/claude` is one folder per session). The age
+rule is applied again when the plan runs. The temp cleanup lists Claude Code's
+folders in its `Except`, so they follow the scratchpad's rule, not temp's
+one day. While protected, a set's detector still measures it so `junk` and
+`protect` can report what it holds (`Finding.Held`) and what is idle.
 
 A protected tree *inside* a folder does not block a `clear` of that folder: the
 size estimate and the executor both skip protected entries and descend into

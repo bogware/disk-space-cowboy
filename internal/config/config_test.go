@@ -78,13 +78,15 @@ func TestSetSaveLoadRoundTrip(t *testing.T) {
 func TestSetRejectsBadValues(t *testing.T) {
 	cfg := Default()
 	for k, v := range map[string]string{
-		"persona":                  "loud",
-		"default_provider":         "gemini",
-		"providers.openai.privacy": "none",
-		"providers.nope.model":     "x",
-		"scan.cache_ttl":           "soon",
-		"stale_days":               "-3",
-		"unknown.key":              "1",
+		"persona":                     "loud",
+		"default_provider":            "gemini",
+		"providers.openai.privacy":    "none",
+		"providers.nope.model":        "x",
+		"scan.cache_ttl":              "soon",
+		"stale_days":                  "-3",
+		"unknown.key":                 "1",
+		"idle_days.claude-scratchpad": "0",
+		"idle_days.nope":              "3",
 	} {
 		if err := cfg.Set(k, v); err == nil {
 			t.Errorf("Set(%s, %s) accepted", k, v)
@@ -139,5 +141,35 @@ func TestClaudeConfigDirEnv(t *testing.T) {
 	paths := LookupProtectSet("claude-sessions").Paths()
 	if len(paths) == 0 || filepath.Dir(paths[0]) != filepath.Clean(dir) {
 		t.Errorf("paths = %v", paths)
+	}
+}
+
+func TestIdleDays(t *testing.T) {
+	cfg := Default()
+	if got := cfg.Idle("claude-scratchpad"); got != 5 {
+		t.Errorf("scratchpad default = %d, want 5", got)
+	}
+	if got := cfg.Idle("claude-sessions"); got != 30 {
+		t.Errorf("sessions default = %d, want 30", got)
+	}
+	if err := cfg.Set("idle_days.claude-scratchpad", "2"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := back.Idle("claude-scratchpad"); got != 2 {
+		t.Errorf("after round trip = %d, want 2", got)
+	}
+	if err := os.WriteFile(path, []byte("idle_days:\n  claude-scratchpad: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("negative idle_days accepted")
 	}
 }

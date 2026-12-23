@@ -209,3 +209,16 @@ func unsafeRune(r rune) bool {
 	}
 	return false
 }
+
+// FullIn words a fill-up forecast of days; under a day reads in hours.
+func FullIn(days float64) string {
+	switch {
+	case days < 1.0/24:
+		return "full within the hour"
+	case days < 1:
+		return fmt.Sprintf("full in ~%.0f hours", math.Max(1, math.Round(days*24)))
+	case days < 1.5:
+		return "full in ~1 day"
+	}
+	return fmt.Sprintf("full in ~%.0f days", days)
+}

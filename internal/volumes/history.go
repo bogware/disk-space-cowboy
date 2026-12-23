@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -24,6 +25,12 @@ type Forecast struct {
 	DaysLeft    *float64   `json:"days_left,omitempty"`
 	Samples     int        `json:"samples"`
 	SpanDays    float64    `json:"span_days"`
+	// Since is the first reading of the trend: the oldest sample in the
+	// window, or the first one after the latest cleanup.
+	Since time.Time `json:"since"`
+	// OldRate marks a forecast made from how fast the volume filled before
+	// its latest cleanup, because there is under a day of data since.
+	OldRate bool `json:"old_rate,omitempty"`
 }
 
 // History persists usage samples in a JSON-lines file.
@@ -121,28 +128,75 @@ func (h *History) Record(vols []Volume, now time.Time) error {
 	return os.Rename(tmp, h.Path)
 }
 
+// supersede is how recent a recorded sample may be before the current
+// reading replaces it. Without this, running dscowboy twice within the hour
+// would count the same measurement twice and swing the forecast.
+const supersede = time.Hour
+
 // Annotate fills Forecast on each volume using samples from the last 30 days.
+// A sharp drop in usage (a cleanup) starts a new trend, so space freed once
+// does not hide how fast the volume is filling now.
 func Annotate(vols []Volume, samples []Sample, now time.Time) {
 	for i := range vols {
 		var pts []Sample
 		for _, s := range samples {
-			if s.Mountpoint == vols[i].Mountpoint && now.Sub(s.Time) <= 30*24*time.Hour {
+			age := now.Sub(s.Time)
+			if s.Mountpoint == vols[i].Mountpoint && age <= 30*24*time.Hour && age >= supersede {
 				pts = append(pts, s)
 			}
 		}
+		sort.SliceStable(pts, func(a, b int) bool { return pts[a].Time.Before(pts[b].Time) })
 		pts = append(pts, Sample{Time: now, Mountpoint: vols[i].Mountpoint, Used: vols[i].Used, Total: vols[i].Total})
-		vols[i].Forecast = forecast(pts, vols[i].Free, now)
+		vols[i].Forecast = trend(pts, vols[i].Free, now)
 	}
 }
 
-// forecast fits a least-squares line to used-bytes over time. It needs at
-// least 3 samples spanning a day to say anything.
+// trend forecasts from the readings since the last cleanup. When those
+// cover under a day, it uses how fast the volume filled before the cleanup
+// instead. Failing both, the whole window can still show a volume emptying.
+func trend(pts []Sample, free int64, now time.Time) *Forecast {
+	segs := splitAtDrops(pts)
+	if f := forecast(segs[len(segs)-1], free, now); f != nil {
+		return f
+	}
+	if len(segs) > 1 {
+		if f := forecast(segs[len(segs)-2], free, now); f != nil && f.BytesPerDay > 0 {
+			f.OldRate = true
+			return f
+		}
+	}
+	if f := forecast(pts, free, now); f != nil && f.BytesPerDay < 0 {
+		return f
+	}
+	return nil
+}
+
+// splitAtDrops cuts pts into stretches at each sharp fall in usage: at least
+// 2% of the volume (and at least 1 GiB) between two readings.
+func splitAtDrops(pts []Sample) [][]Sample {
+	var segs [][]Sample
+	start := 0
+	for i := 1; i < len(pts); i++ {
+		if pts[i-1].Used-pts[i].Used >= dropThreshold(pts[i].Total) {
+			segs = append(segs, pts[start:i])
+			start = i
+		}
+	}
+	return append(segs, pts[start:])
+}
+
+func dropThreshold(total int64) int64 {
+	return max(1<<30, total/50)
+}
+
+// forecast fits a least-squares line to used-bytes over time and projects
+// it from free space now. It needs at least 2 samples spanning a day.
 func forecast(pts []Sample, free int64, now time.Time) *Forecast {
-	if len(pts) < 3 {
+	if len(pts) < 2 {
 		return nil
 	}
 	t0 := pts[0].Time
-	span := now.Sub(t0).Hours() / 24
+	span := pts[len(pts)-1].Time.Sub(t0).Hours() / 24
 	if span < 1 {
 		return nil
 	}
@@ -161,7 +215,7 @@ func forecast(pts []Sample, free int64, now time.Time) *Forecast {
 		return nil
 	}
 	slope := (n*sxy - sx*sy) / den // bytes per day
-	f := &Forecast{BytesPerDay: slope, Samples: len(pts), SpanDays: span}
+	f := &Forecast{BytesPerDay: slope, Samples: len(pts), SpanDays: span, Since: t0}
 	if slope > 0 && free > 0 {
 		days := float64(free) / slope
 		if days < 10*365 && !math.IsInf(days, 0) {

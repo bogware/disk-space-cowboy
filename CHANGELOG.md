@@ -5,6 +5,35 @@ All notable changes are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+- `junk` and `protect` show how much each protected set holds and how much of
+  it is idle, with the command that clears the idle part. The Claude Code
+  scratchpad could reach 100 GB without being mentioned.
+- A `claude-scratchpad` detector clears Claude Code session folders untouched
+  for 5 days, each folder whole or not at all; sessions in use are kept, and
+  the age is checked again when the plan runs. The temp cleanup leaves those
+  folders to it. Before, including the set cleared nothing while any session
+  was active.
+- Naming a protected set's detector, as in `clean claude-scratchpad` or
+  `clean claude-sessions`, includes the set for that run. Categories and
+  `--all` still leave protected sets alone.
+- `idle_days.<set>` in the config and `--idle-days` on `junk` and `clean` set
+  how long a set's items must sit untouched before they are offered.
+- `grew` without an earlier scan shows how the volume's usage changed in its
+  history and where the files written in the last week (or `--since`, up to
+  30 days) are. Scans now track recent writes per folder.
+- `top --since 7d` lists the largest files written in that time.
+
+### Fixed
+- The fill-up forecast now starts its trend after the latest cleanup. Fitting
+  a line through a cleanup said "full in ~24 days" for a drive filling at
+  20 GB/day with 11 GB free. Right after a cleanup it uses the rate from
+  before, marked "at pre-cleanup rate", and under a day reads in hours.
+- Running dscowboy twice within an hour no longer counts the same reading
+  twice, which moved the forecast from ~24 to ~7 days between runs.
+- "Needs you" rows in `junk` name the drive, so a Docker disk on D: isn't
+  mistaken for C: space; the Recycle Bin row no longer starts with a stray dot.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

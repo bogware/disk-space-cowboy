@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/bogware/disk-space-cowboy/internal/config"
 	"github.com/bogware/disk-space-cowboy/internal/junk"
 	"github.com/bogware/disk-space-cowboy/internal/plan"
 	"github.com/bogware/disk-space-cowboy/internal/scan"
@@ -26,6 +29,33 @@ type junkRun struct {
 	only, roots, under []string
 	// fresh walks project folders even when a saved scan covers them.
 	fresh bool
+	// idleDays, when > 0, overrides idle_days for the protection sets.
+	idleDays int
+}
+
+// includeNamed lets this run touch a protection set whose detector is named
+// outright, as in `dscowboy clean claude-scratchpad`. A category such as
+// "temp" never does. It must run before the guard is first built.
+func (app *App) includeNamed(args []string) {
+	for _, a := range args {
+		if config.LookupProtectSet(a) != nil && junk.Lookup(a) != nil && !slices.Contains(app.Include, a) {
+			app.Include = append(app.Include, a)
+		}
+	}
+}
+
+// idleWindows returns how long each protection set's items must sit
+// untouched: --idle-days when given, else the config.
+func (app *App) idleWindows(idleDays int) map[string]time.Duration {
+	out := map[string]time.Duration{}
+	for _, id := range config.ProtectSetIDs() {
+		n := app.Cfg.Idle(id)
+		if idleDays > 0 {
+			n = idleDays
+		}
+		out[id] = time.Duration(n) * 24 * time.Hour
+	}
+	return out
 }
 
 func (app *App) runJunk(ctx context.Context, r junkRun) (*junk.Report, error) {
@@ -44,7 +74,8 @@ func (app *App) runJunk(ctx context.Context, r junkRun) (*junk.Report, error) {
 		}
 		return "Checking caches, temp files and leftovers…"
 	})
-	opts := junk.Options{Only: r.only, Roots: roots, Under: under, Guard: app.Guard(), Progress: prog}
+	opts := junk.Options{Only: r.only, Roots: roots, Under: under, Guard: app.Guard(), Progress: prog,
+		Idle: app.idleWindows(r.idleDays)}
 	if !r.fresh {
 		cache := app.ScanCache()
 		opts.SavedScan = func(root string) *scan.Result {
@@ -71,11 +102,12 @@ func expandPaths(in []string) ([]string, error) {
 
 func newJunkCmd(app *App) *cobra.Command {
 	var (
-		roots   []string
-		under   []string
-		fresh   bool
-		list    bool
-		explain bool
+		roots    []string
+		under    []string
+		fresh    bool
+		list     bool
+		explain  bool
+		idleDays int
 	)
 	cmd := &cobra.Command{
 		Use:     "junk [detector|category...]",
@@ -88,12 +120,20 @@ and other regenerable build artifacts. Then run ` + "`dscowboy clean`" + ` to fi
 When a scan from the last 24 hours covers a --root folder, build artifacts are
 located in that saved scan instead of walking the disk again, and each one is
 measured on disk now; --fresh walks the disk anyway. --under keeps only findings
-inside the given folders, e.g. --under E:\ for one drive.`,
+inside the given folders, e.g. --under E:\ for one drive.
+
+Protected sets, such as the Claude Code scratchpad, are listed with their
+size but never offered, unless you name their detector (junk
+claude-scratchpad), pass --include, or switch the protection off.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if list {
 				return listDetectors(app)
 			}
-			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh})
+			if idleDays < 0 {
+				return &ExitError{Code: ExitUsage, Err: errors.New("--idle-days must be positive")}
+			}
+			app.includeNamed(args)
+			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh, idleDays: idleDays})
 			if err != nil {
 				return err
 			}
@@ -101,10 +141,13 @@ inside the given folders, e.g. --under E:\ for one drive.`,
 				return app.printJSON(rep)
 			}
 			renderJunk(app, rep)
-			if len(roots) == 0 {
+			if len(roots) == 0 && len(args) == 0 {
 				fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "Tip: add --root <projects dir> to find node_modules, target/ and other build artifacts."))
 			}
-			if rep.Total > 0 {
+			switch {
+			case rep.Total > 0 && len(args) > 0:
+				fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("Next: `dscowboy clean %s` reviews a plan for these findings.", strings.Join(args, " "))))
+			case rep.Total > 0:
 				fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "Next: `dscowboy clean` reviews a plan for the safe items; `dscowboy clean --all` includes the rest."))
 			}
 			if explain {
@@ -118,8 +161,11 @@ inside the given folders, e.g. --under E:\ for one drive.`,
 	cmd.Flags().BoolVar(&fresh, "fresh", false, "search --root folders on disk even when a recent scan covers them")
 	cmd.Flags().BoolVar(&list, "list", false, "list available detectors")
 	cmd.Flags().BoolVar(&explain, "explain", false, "ask the AI to explain the results")
+	cmd.Flags().IntVar(&idleDays, "idle-days", 0, idleDaysUsage)
 	return cmd
 }
+
+const idleDaysUsage = "days a Claude Code session or project must sit untouched before it's offered (default: idle_days in the config, 5 for the scratchpad and 30 for transcripts)"
 
 func listDetectors(app *App) error {
 	dets := junk.Applicable()
@@ -152,6 +198,7 @@ func renderJunk(app *App, rep *junk.Report) {
 	}
 	if len(rep.Findings) == 0 {
 		fmt.Fprintln(app.Out, "No reclaimable junk found.")
+		renderWaiting(app, rep)
 		renderProtected(app, rep)
 		app.say(ui.Flavor(app.Persona, "nothing-found"))
 		return
@@ -171,9 +218,12 @@ func renderJunk(app *App, rep *junk.Report) {
 		if where == "" && len(f.Command) > 0 {
 			where = "runs: " + strings.Join(f.Command, " ")
 		}
-		if f.Note != "" {
+		switch {
+		case where == "": // e.g. the OS trash, on every drive
+			where = ui.Paint(ui.S.Muted, f.Note)
+		case f.Note != "":
 			where = ui.Truncate(where, 60) + ui.Paint(ui.S.Muted, " · "+f.Note)
-		} else {
+		default:
 			where = ui.Truncate(where, 90)
 		}
 		t.Rows = append(t.Rows, []string{ui.Paint(ui.S.Size, ui.Bytes(f.Size)), safety, f.Name, where})
@@ -200,9 +250,11 @@ func renderJunk(app *App, rep *junk.Report) {
 			if f.Size > 0 {
 				size = ui.Bytes(f.Size)
 			}
-			fmt.Fprintf(app.Out, "  %9s  %s — %s\n", size, f.Name, ui.Paint(ui.S.Accent, f.Advice))
+			fmt.Fprintf(app.Out, "  %9s  %s%s — %s\n", size, f.Name, ui.Paint(ui.S.Muted, onDrive(f.Path)),
+				ui.Paint(ui.S.Accent, f.Advice))
 		}
 	}
+	renderWaiting(app, rep)
 	renderProtected(app, rep)
 	for id, e := range rep.Errors {
 		app.warnf("%s: %s", id, e)
@@ -220,6 +272,7 @@ func newCleanCmd(app *App) *cobra.Command {
 		useTrash bool
 		dryRun   bool
 		minSize  string
+		idleDays int
 	)
 	cmd := &cobra.Command{
 		Use:   "clean [detector|category...]",
@@ -232,16 +285,24 @@ folders, e.g. clean dev-artifacts --root E:\Code --under E:\ --safe-only.
 
 Caches are cleared permanently (moving them to the trash would not free space);
 use --trash to send removable files and folders to the OS trash instead. Cache
-clears and tool commands are permanent either way.`,
+clears and tool commands are permanent either way.
+
+Protected sets stay out unless named: clean claude-scratchpad clears Claude
+Code session folders untouched for 5 days (--idle-days, or idle_days in the
+config), each folder whole, after you approve. Sessions in use are kept.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if all && safeOnly {
 				return &ExitError{Code: ExitUsage, Err: errors.New("--all and --safe-only cannot be combined")}
 			}
+			if idleDays < 0 {
+				return &ExitError{Code: ExitUsage, Err: errors.New("--idle-days must be positive")}
+			}
+			app.includeNamed(args)
 			min, err := ui.ParseBytes(minSize)
 			if err != nil {
 				return err
 			}
-			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh})
+			rep, err := app.runJunk(cmd.Context(), junkRun{only: args, roots: roots, under: under, fresh: fresh, idleDays: idleDays})
 			if err != nil {
 				return err
 			}
@@ -265,6 +326,9 @@ clears and tool commands are permanent either way.`,
 			for _, e := range junk.AddToPlan(p, app.Guard(), picked, useTrash) {
 				app.warnf("%v", e)
 			}
+			for _, f := range rep.Waiting {
+				p.Notes = append(p.Notes, waitingText(f))
+			}
 			if !everything {
 				var held int64
 				for _, f := range rep.Findings {
@@ -287,16 +351,79 @@ clears and tool commands are permanent either way.`,
 	cmd.Flags().BoolVar(&useTrash, "trash", false, "send files and folders to the OS trash instead of deleting them (cache clears and commands stay permanent)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show and save the plan without running it")
 	cmd.Flags().StringVar(&minSize, "min-size", "1MB", "skip findings smaller than this")
+	cmd.Flags().IntVar(&idleDays, "idle-days", 0, idleDaysUsage)
 	return cmd
 }
 
-// renderProtected lists findings a protection kept out of the report.
+// waitingText describes an area with nothing old enough to offer yet.
+func waitingText(f junk.Finding) string {
+	return fmt.Sprintf("%s (%s): %s", f.Name, ui.Bytes(f.Held), f.Note)
+}
+
+// onDrive names the drive a path is on (Windows), as " (D:)".
+func onDrive(path string) string {
+	if v := filepath.VolumeName(path); v != "" {
+		return " (" + v + ")"
+	}
+	return ""
+}
+
+// renderWaiting lists areas measured with nothing old enough to offer.
+func renderWaiting(app *App, rep *junk.Report) {
+	if len(rep.Waiting) == 0 {
+		return
+	}
+	fmt.Fprintln(app.Out, "\n"+ui.Paint(ui.S.Header, "Not offered yet (in recent use)"))
+	for _, f := range rep.Waiting {
+		fmt.Fprintf(app.Out, "  %9s  %s %s\n", ui.Bytes(f.Held), f.Name, ui.Paint(ui.S.Muted, "· "+f.Note))
+	}
+}
+
+// renderProtected lists findings a protection kept out of the report. A
+// protected set shows everything it holds, how much of that is idle, and
+// the command that clears the idle part once.
 func renderProtected(app *App, rep *junk.Report) {
 	if len(rep.Protected) == 0 {
 		return
 	}
 	fmt.Fprintln(app.Out, "\n"+ui.Paint(ui.S.Header, "Protected (left alone; see `dscowboy protect`)"))
-	for _, f := range rep.Protected {
-		fmt.Fprintf(app.Out, "  %9s  %s %s\n", ui.Bytes(f.Size), f.Name, ui.Paint(ui.S.Muted, "· "+f.Note))
+	for _, f := range mergeByDetector(rep.Protected) {
+		size := f.Size
+		if f.Held > 0 {
+			size = f.Held
+		}
+		fmt.Fprintf(app.Out, "  %9s  %s %s\n", ui.Bytes(size), f.Name, ui.Paint(ui.S.Muted, "· "+protectedDetail(f.Note)))
+		if f.Held > 0 && f.Size > 0 && config.LookupProtectSet(f.Detector) != nil {
+			fmt.Fprintf(app.Out, "  %9s  %s\n", "", ui.Paint(ui.S.Muted, fmt.Sprintf("%s idle; clear it once with ", ui.Bytes(f.Size)))+
+				ui.Paint(ui.S.Accent, "dscowboy clean "+f.Detector))
+		}
 	}
+}
+
+// mergeByDetector folds findings of one protection-set detector into its
+// largest, so a set reads as one row.
+func mergeByDetector(fs []junk.Finding) []junk.Finding {
+	var out []junk.Finding
+	at := map[string]int{}
+	for _, f := range fs {
+		if i, ok := at[f.Detector]; ok && config.LookupProtectSet(f.Detector) != nil {
+			out[i].Held += f.Held
+			out[i].Size += f.Size
+			continue
+		}
+		at[f.Detector] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
+
+// protectedDetail drops the "protected: <set>" lead from a note when more
+// follows: the section heading already says it.
+func protectedDetail(note string) string {
+	if strings.HasPrefix(note, "protected") {
+		if _, rest, ok := strings.Cut(note, "; "); ok {
+			return rest
+		}
+	}
+	return note
 }

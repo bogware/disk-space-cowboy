@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bogware/disk-space-cowboy/internal/config"
 	"github.com/bogware/disk-space-cowboy/internal/vdisk"
 )
 
@@ -44,6 +45,38 @@ func runOutput(ctx context.Context, name string, args ...string) (string, error)
 	cmd.Stdout = &out
 	err := cmd.Run()
 	return strings.TrimSpace(out.String()), err
+}
+
+// tempDir returns the user's temp folder.
+func (c *Context) tempDir() string {
+	if c.TempDir != "" {
+		return c.TempDir
+	}
+	return os.TempDir()
+}
+
+// claudeScratchPaths lists Claude Code's temp folders: under TempDir when
+// set (tests), else wherever the claude-scratchpad set looks.
+func (c *Context) claudeScratchPaths() []string {
+	if c.TempDir != "" {
+		return config.ClaudeScratchPathsIn(c.TempDir)
+	}
+	if s := config.LookupProtectSet("claude-scratchpad"); s != nil {
+		return s.Paths()
+	}
+	return nil
+}
+
+// idle returns how long items of the protection set id must sit untouched
+// before they are offered: Options.Idle, else the set's configured default.
+func (c *Context) idle(id string) time.Duration {
+	if d := c.Idle[id]; d > 0 {
+		return d
+	}
+	if s := config.LookupProtectSet(id); s != nil && s.IdleDays > 0 {
+		return time.Duration(s.IdleDays) * day
+	}
+	return 30 * day
 }
 
 // has reports whether a tool is on PATH.

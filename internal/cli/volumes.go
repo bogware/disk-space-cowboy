@@ -83,13 +83,20 @@ func outlook(v volumes.Volume) string {
 	if f == nil {
 		return ui.Paint(ui.S.Muted, "gathering data")
 	}
+	full := ""
+	if f.DaysLeft != nil {
+		full = ui.FullIn(*f.DaysLeft)
+		if f.OldRate && *f.DaysLeft < 90 {
+			full += " at pre-cleanup rate"
+		}
+	}
 	switch {
 	case f.DaysLeft != nil && *f.DaysLeft < 14:
-		return ui.Paint(ui.S.Bad, fmt.Sprintf("full in ~%.0f days", *f.DaysLeft))
+		return ui.Paint(ui.S.Bad, full)
 	case f.DaysLeft != nil && *f.DaysLeft < 90:
-		return ui.Paint(ui.S.Warn, fmt.Sprintf("full in ~%.0f days", *f.DaysLeft))
+		return ui.Paint(ui.S.Warn, full)
 	case f.DaysLeft != nil:
-		return fmt.Sprintf("full in ~%.0f days", *f.DaysLeft)
+		return full
 	case f.BytesPerDay <= -stableBytesPerDay:
 		return ui.Paint(ui.S.Good, fmt.Sprintf("shrinking %s/day", ui.Bytes(int64(-f.BytesPerDay))))
 	default:

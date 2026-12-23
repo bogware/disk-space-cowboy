@@ -172,7 +172,10 @@ func (a *Agent) tools() []tool {
 					if f := x.Forecast; f != nil {
 						o = fmt.Sprintf("%s/day", ui.Bytes(int64(f.BytesPerDay)))
 						if f.DaysLeft != nil {
-							o += fmt.Sprintf(", full in ~%.0f days", *f.DaysLeft)
+							o += ", " + ui.FullIn(*f.DaysLeft)
+							if f.OldRate {
+								o += " at the rate it filled before its latest cleanup"
+							}
 						}
 					}
 					out = append(out, v{x.Mountpoint, x.FSType, ui.Bytes(x.Total), ui.Bytes(x.Used), ui.Bytes(x.Free), ui.Percent(x.Used, x.Total), o})
@@ -339,7 +342,7 @@ func (a *Agent) tools() []tool {
 					}
 					roots = append(roots, p)
 				}
-				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots, Guard: a.Deps.Guard}, nil)
+				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots, Guard: a.Deps.Guard, Idle: a.Deps.Idle}, nil)
 				if err != nil {
 					return nil, err
 				}

@@ -38,9 +38,15 @@ type Finding struct {
 	Command   []string      `json:"command,omitempty"`
 	Kind      plan.Kind     `json:"kind"`
 	OlderThan time.Duration `json:"older_than_ns,omitempty"`
-	Size      int64         `json:"size"`
-	Safety    string        `json:"safety"`
-	Note      string        `json:"note,omitempty"`
+	// Depth and Except shape a clear (see plan.Clear).
+	Depth  int      `json:"depth,omitempty"`
+	Except []string `json:"except,omitempty"`
+	Size   int64    `json:"size"`
+	// Held is everything in the area the finding covers, including what it
+	// leaves (e.g. recent sessions), when the detector measured it.
+	Held   int64  `json:"held,omitempty"`
+	Safety string `json:"safety"`
+	Note   string `json:"note,omitempty"`
 	// Advice is set when dscowboy will not act itself (needs admin, or the
 	// tool should be used directly); it holds the command to run.
 	Advice string `json:"advice,omitempty"`
@@ -78,6 +84,10 @@ type Context struct {
 	// SavedScan and Progress come from Options.
 	SavedScan func(root string) *scan.Result
 	Progress  *Progress
+	// TempDir is the user's temp folder (os.TempDir() when empty).
+	TempDir string
+	// Idle comes from Options.
+	Idle map[string]time.Duration
 
 	mu    sync.Mutex
 	notes []string
@@ -105,6 +115,9 @@ type Options struct {
 	SavedScan func(root string) *scan.Result
 	// Progress, when set, counts the folders searched for build artifacts.
 	Progress *Progress
+	// Idle sets, per protection set ID, how long its items must sit
+	// untouched before they are offered; missing entries use the set's default.
+	Idle map[string]time.Duration
 }
 
 // Progress exposes live counters for a spinner.
@@ -116,10 +129,13 @@ type Progress struct {
 type Report struct {
 	Findings []Finding `json:"findings"`
 	// Protected holds findings left out because a protection covers them.
-	Protected []Finding         `json:"protected,omitempty"`
-	Errors    map[string]string `json:"errors,omitempty"`
-	Total     int64             `json:"total"`
-	Duration  time.Duration     `json:"duration_ns"`
+	Protected []Finding `json:"protected,omitempty"`
+	// Waiting holds areas measured with nothing to offer yet, such as a
+	// Claude Code scratchpad whose sessions are all in recent use.
+	Waiting  []Finding         `json:"waiting,omitempty"`
+	Errors   map[string]string `json:"errors,omitempty"`
+	Total    int64             `json:"total"`
+	Duration time.Duration     `json:"duration_ns"`
 	// Notes explain how the report was made, e.g. which saved scan it used.
 	Notes []string `json:"notes,omitempty"`
 }
@@ -175,6 +191,7 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	c.Roots = opts.Roots
 	c.SavedScan = opts.SavedScan
 	c.Progress = opts.Progress
+	c.Idle = opts.Idle
 	var dets []Detector
 	for _, d := range Applicable() {
 		if len(opts.Only) > 0 && !contains(opts.Only, d.ID) && !contains(opts.Only, d.Category) {
@@ -205,7 +222,7 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 				rep.Errors[d.ID] = err.Error()
 			}
 			for _, f := range fs {
-				if f.Size <= 0 && f.Advice == "" {
+				if f.Size <= 0 && f.Advice == "" && f.Held <= 0 {
 					continue
 				}
 				f.Detector = d.ID
@@ -214,6 +231,9 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 					continue
 				}
 				if f.Size <= 0 && f.Advice == "" {
+					if f.Held > 0 {
+						rep.Waiting = append(rep.Waiting, f)
+					}
 					continue
 				}
 				rep.Findings = append(rep.Findings, f)
@@ -228,6 +248,7 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	if len(opts.Under) > 0 {
 		rep.Findings = Under(rep.Findings, opts.Under)
 		rep.Protected = Under(rep.Protected, opts.Under)
+		rep.Waiting = Under(rep.Waiting, opts.Under)
 	}
 	sort.SliceStable(rep.Findings, func(i, j int) bool {
 		if rep.Findings[i].Size != rep.Findings[j].Size {
@@ -258,11 +279,11 @@ func guarded(g *plan.Guard, f *Finding) bool {
 	switch f.Kind {
 	case plan.KindClear:
 		if g.CheckContents(f.Path) != nil {
-			f.Note = protectedNote(g, f.Path)
+			f.Note = joinNote(protectedNote(g, f.Path), f.Note)
 			return true
 		}
 		if kept := g.KeptWithin(f.Path); len(kept) > 0 || g.Shelters(f.Path) {
-			f.Size = plan.ClearableSizeGuarded(f.Path, f.OlderThan, g)
+			f.Size = clearOf(*f).Size(f.Path, g)
 			if len(kept) > 0 {
 				note := "keeps " + strings.Join(kept, ", ")
 				if f.Note != "" {
@@ -273,11 +294,23 @@ func guarded(g *plan.Guard, f *Finding) bool {
 		}
 	case plan.KindDelete, plan.KindTrash:
 		if g.Check(f.Path) != nil {
-			f.Note = protectedNote(g, f.Path)
+			f.Note = joinNote(protectedNote(g, f.Path), f.Note)
 			return true
 		}
 	}
 	return false
+}
+
+func joinNote(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
+// clearOf returns the clear a finding describes.
+func clearOf(f Finding) plan.Clear {
+	return plan.Clear{OlderThan: f.OlderThan, Depth: f.Depth, Except: f.Except}
 }
 
 func protectedNote(g *plan.Guard, path string) string {
@@ -314,7 +347,7 @@ func AddToPlan(p *plan.Plan, g *plan.Guard, findings []Finding, useTrash bool) [
 		case plan.KindEmptyTrash:
 			p.AddEmptyTrash(f.Size, reason)
 		case plan.KindClear:
-			_, err = p.AddClear(g, f.Path, reason, f.Detector, f.OlderThan, f.Size)
+			_, err = p.AddClearSpec(g, f.Path, reason, f.Detector, clearOf(f), f.Size)
 		case plan.KindDelete, plan.KindTrash:
 			k := f.Kind
 			if useTrash {

@@ -154,3 +154,51 @@ func hotspots(a, b *SnapNode, path string, min int64, invert bool) []Change {
 	}
 	return out
 }
+
+// Recent reports where the files written within RecentWindows[window]
+// before the scan sit, in the shape of a growth report: each folder's
+// "before" is its size less those bytes. Rewritten files count in full, so
+// this shows recent activity, not net growth. It returns nil when the scan
+// did not track recent writes.
+func Recent(r *Result, window int, min int64, limit int) *Diff {
+	if r == nil || r.Tree == nil || r.RecentFiles == nil || window < 0 || window >= nRecent {
+		return nil
+	}
+	cur, base := recentPair(r.Tree, window, 0)
+	since := r.ScannedAt.Add(-RecentWindows[window])
+	d := Compare(&Snapshot{Root: r.Root, Time: since, Tree: base, Errors: r.Errors},
+		&Snapshot{Root: r.Root, Time: r.ScannedAt, Tree: cur, Errors: r.Errors}, min, limit)
+	d.Shrank = nil
+	return d
+}
+
+// recentPair builds matching current and "before" trees for Recent, keeping
+// the folders that hold at least SnapshotMinSize of recent writes.
+func recentPair(n *DirNode, window, depth int) (cur, base *SnapNode) {
+	recent := n.RecentBytes(window)
+	cur = &SnapNode{Name: n.Name, Size: n.Size}
+	base = &SnapNode{Name: n.Name, Size: n.Size - recent}
+	if depth >= snapMaxDepth {
+		cur.Trunc = len(n.Children) > 0
+		base.Trunc = cur.Trunc
+		return cur, base
+	}
+	kids := make([]*DirNode, 0, len(n.Children))
+	for _, c := range n.Children {
+		if c.RecentBytes(window) >= SnapshotMinSize {
+			kids = append(kids, c)
+		}
+	}
+	sort.SliceStable(kids, func(i, j int) bool { return kids[i].RecentBytes(window) > kids[j].RecentBytes(window) })
+	if len(kids) > snapMaxKids {
+		kids = kids[:snapMaxKids]
+	}
+	for _, c := range kids {
+		ck, bk := recentPair(c, window, depth+1)
+		cur.Kids = append(cur.Kids, ck)
+		base.Kids = append(base.Kids, bk)
+	}
+	cur.Trunc = len(kids) < len(n.Children)
+	base.Trunc = cur.Trunc
+	return cur, base
+}
