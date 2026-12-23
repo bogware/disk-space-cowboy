@@ -558,10 +558,10 @@ func TestClearAtDepthKeepsActiveSessionsWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := p.Actions[0]
-	if a.Depth != 2 || a.Size != 300 {
+	if a.Depth != 2 || a.Size != 300 || a.Path != Canonical(dir) {
 		t.Fatalf("action = %+v", a)
 	}
-	if want := filepath.Join(dir, "*", "*") + " (older than 5 days)"; a.Describe() != want {
+	if want := filepath.Join(a.Path, "*", "*") + " (older than 5 days)"; a.Describe() != want {
 		t.Errorf("Describe = %q, want %q", a.Describe(), want)
 	}
 	e, _ := newTestExecutor(t)
@@ -616,7 +616,7 @@ func TestClearExceptLeavesFolderToItsOwnAction(t *testing.T) {
 	if p.Actions[0].Size != 100 {
 		t.Fatalf("temp size = %d, want 100 (scratch left out)", p.Actions[0].Size)
 	}
-	if want := filepath.Join(dir, "*") + " (older than 1 day, except claude)"; p.Actions[0].Describe() != want {
+	if want := filepath.Join(p.Actions[0].Path, "*") + " (older than 1 day, except claude)"; p.Actions[0].Describe() != want {
 		t.Errorf("Describe = %q, want %q", p.Actions[0].Describe(), want)
 	}
 	if _, err := p.AddClearSpec(NewGuard(), except, "scratch", "claude-scratchpad", Clear{OlderThan: 5 * 24 * time.Hour, Depth: 2}, -1); err != nil {
