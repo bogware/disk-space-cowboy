@@ -166,6 +166,25 @@ func (g *Guard) ProtectNamed(path, label string) {
 	}
 }
 
+// With returns a copy of g that also keeps the trees given, unlabelled. A
+// nil g yields a guard that keeps only those trees.
+func (g *Guard) With(trees ...string) *Guard {
+	out := &Guard{}
+	if g != nil {
+		out.exact = g.exact
+		out.trees = append(out.trees, g.trees...)
+		out.labels = g.labels
+	}
+	var clean []string
+	for _, t := range trees {
+		if t != "" {
+			clean = append(clean, filepath.Clean(t))
+		}
+	}
+	out.trees = append(out.trees, withResolved(clean)...)
+	return out
+}
+
 // Covered reports whether path is itself protected (equal to or inside a
 // protected tree). A clear skips covered entries.
 func (g *Guard) Covered(path string) bool {

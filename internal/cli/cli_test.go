@@ -441,3 +441,152 @@ func TestProgressLinesWhenNotATerminal(t *testing.T) {
 		t.Errorf("JSON mode wrote progress: %q", errw.String())
 	}
 }
+
+// fakeTemp points the temp folder at a new dir holding Claude Code
+// scratchpads: session 111 idle for 10 days (3 MiB), session 222 in use.
+func fakeTemp(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	for _, k := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(k, tmp)
+	}
+	idle := filepath.Join(tmp, "claude", "s", "111", "scratchpad", "big.bin")
+	busy := filepath.Join(tmp, "claude", "s", "222", "scratchpad", "notes.md")
+	for p, n := range map[string]int{idle: 3 << 20, busy: 1 << 20} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-10 * 24 * time.Hour)
+	for _, p := range []string{idle, filepath.Dir(idle), filepath.Dir(filepath.Dir(idle))} {
+		_ = os.Chtimes(p, old, old)
+	}
+	return tmp
+}
+
+func TestProtectedScratchpadClearedOnlyWhenNamed(t *testing.T) {
+	cliEnv(t)
+	tmp := fakeTemp(t)
+	scratch := filepath.Join(tmp, "claude")
+
+	// junk lists the protected scratchpad with its full size, offers nothing.
+	code, out, errs := runCLI(t, "--json", "junk", "temp")
+	if code != ExitOK {
+		t.Fatalf("junk: %d %s", code, errs)
+	}
+	var rep junk.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	// On Unix /tmp is searched too; look only at this test's folder.
+	var mine []junk.Finding
+	for _, f := range rep.Protected {
+		if junk.Within(f.Path, tmp) && f.Detector == "claude-scratchpad" {
+			mine = append(mine, f)
+		}
+	}
+	if len(mine) != 1 || mine[0].Held != 4<<20 || mine[0].Size != 3<<20 {
+		t.Fatalf("protected = %+v", rep.Protected)
+	}
+	for _, f := range rep.Findings {
+		if f.Detector == "claude-scratchpad" {
+			t.Fatalf("protected scratchpad offered: %+v", f)
+		}
+	}
+	code, out, _ = runCLI(t, "junk", "temp")
+	if code != ExitOK || !strings.Contains(out, "clear it once with dscowboy clean claude-scratchpad") {
+		t.Fatalf("junk text: %s", out)
+	}
+
+	// Naming the detector includes it for this run; the plan waits for approval.
+	code, out, errs = runCLI(t, "--json", "clean", "claude-scratchpad")
+	if code != ExitOK {
+		t.Fatalf("clean claude-scratchpad: %d %s", code, errs)
+	}
+	var p plan.Plan
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatalf("bad JSON: %v\n%s", err, out)
+	}
+	var planned []plan.Action
+	for _, a := range p.Actions {
+		if junk.Within(a.Path, plan.Canonical(tmp)) {
+			planned = append(planned, a)
+		}
+	}
+	if len(planned) != 1 || planned[0].Path != plan.Canonical(scratch) || planned[0].Depth != 2 || planned[0].Size != 3<<20 {
+		t.Fatalf("plan = %+v", p.Actions)
+	}
+	if _, err := os.Stat(filepath.Join(scratch, "s", "111")); err != nil {
+		t.Fatal("scratchpad touched without approval")
+	}
+
+	// A category never reaches into a protected set.
+	code, out, _ = runCLI(t, "--json", "clean", "temp", "--all")
+	if code != ExitOK {
+		t.Fatalf("clean temp: %d", code)
+	}
+	if strings.Contains(out, "claude-scratchpad") {
+		t.Fatalf("clean temp planned the scratchpad: %s", out)
+	}
+
+	// --idle-days raises the bar for one run: nothing is 30 days old.
+	code, out, _ = runCLI(t, "clean", "claude-scratchpad", "--idle-days", "30")
+	if code != ExitOK || !strings.Contains(out, "Nothing to clean up") || !strings.Contains(out, "used within 30 days") {
+		t.Fatalf("clean --idle-days 30: %d %s", code, out)
+	}
+	if code, _, _ := runCLI(t, "clean", "claude-scratchpad", "--idle-days", "-1"); code != ExitUsage {
+		t.Errorf("negative --idle-days exit = %d", code)
+	}
+
+	// idle_days in the config does the same from then on.
+	if code, _, errs := runCLI(t, "config", "set", "idle_days.claude-scratchpad", "30"); code != ExitOK {
+		t.Fatalf("config set: %s", errs)
+	}
+	code, out, _ = runCLI(t, "clean", "claude-scratchpad")
+	if code != ExitOK || !strings.Contains(out, "Nothing to clean up") {
+		t.Fatalf("clean with idle_days 30 planned: %s", out)
+	}
+}
+
+func TestGrewWithoutBaselineShowsRecentWrites(t *testing.T) {
+	cliEnv(t)
+	root := t.TempDir()
+	fresh := filepath.Join(root, "downloads", "new.bin")
+	old := filepath.Join(root, "archive", "old.bin")
+	for p, n := range map[string]int{fresh: 3 << 20, old: 2 << 20} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-60 * 24 * time.Hour)
+	_ = os.Chtimes(old, past, past)
+
+	code, out, _ := runCLI(t, "grew", root)
+	if code != ExitOK || !strings.Contains(out, "No earlier scan") || !strings.Contains(out, "Written in the last 7 days") ||
+		!strings.Contains(out, "downloads") || strings.Contains(out, "archive") {
+		t.Fatalf("grew without baseline: %d %s", code, out)
+	}
+
+	code, out, _ = runCLI(t, "--json", "top", root, "--since", "1d")
+	if code != ExitOK {
+		t.Fatalf("top --since: %d", code)
+	}
+	var files []struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &files); err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path != fresh {
+		t.Fatalf("top --since 1d = %+v", files)
+	}
+	if code, _, _ := runCLI(t, "top", root, "--since", "later"); code != ExitUsage {
+		t.Errorf("bad --since exit = %d", code)
+	}
+}

@@ -231,27 +231,52 @@ func pruneNode(n *scan.DirNode, depth, top int) *scan.DirNode {
 
 func newTopCmd(app *App) *cobra.Command {
 	var (
-		f   scanFlags
-		n   int
-		min string
+		f     scanFlags
+		n     int
+		min   string
+		since string
 	)
 	cmd := &cobra.Command{
 		Use:     "top [path]",
 		Aliases: []string{"largest", "big"},
 		Short:   "List the largest files",
-		Args:    cobra.MaximumNArgs(1),
+		Long: `List the largest files. --since keeps only files modified within that time,
+e.g. --since 7d for what was written this week; scans track the last day,
+week and month.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			minSize, err := ui.ParseBytes(min)
 			if err != nil {
 				return err
 			}
+			age, err := ui.ParseAge(since)
+			if err != nil {
+				return &ExitError{Code: ExitUsage, Err: fmt.Errorf("--since: %w", err)}
+			}
 			res, cached, err := app.runScan(cmd.Context(), argOr(args, "."), &f, 0, 0)
 			if err != nil {
 				return err
 			}
+			if age > 0 && res.RecentFiles == nil {
+				// Cached by a version that did not track recent writes.
+				f.fresh = true
+				if res, cached, err = app.runScan(cmd.Context(), argOr(args, "."), &f, 0, 0); err != nil {
+					return err
+				}
+			}
+			source, note := res.LargestFiles, ""
+			if age > 0 {
+				if i, ok := scan.RecentWindow(age); ok {
+					source = res.RecentFiles[i]
+				} else {
+					note = fmt.Sprintf("Scans track writes for %s; older ones are picked from the %d largest files.",
+						ui.Age(scan.RecentWindows[len(scan.RecentWindows)-1]), len(res.LargestFiles))
+				}
+			}
+			cut := res.ScannedAt.Add(-age)
 			var files []scan.FileEntry
-			for _, e := range res.LargestFiles {
-				if e.Size >= minSize && len(files) < n {
+			for _, e := range source {
+				if e.Size >= minSize && (age <= 0 || e.ModTime.After(cut)) && len(files) < n {
 					files = append(files, e)
 				}
 			}
@@ -259,6 +284,9 @@ func newTopCmd(app *App) *cobra.Command {
 				return app.printJSON(files)
 			}
 			renderFiles(app, res.Root, files, false)
+			if note != "" {
+				fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, note))
+			}
 			app.scanFooter(res, cached)
 			if f.explain {
 				return app.explain(cmd.Context(), "largest files under "+res.Root, files)
@@ -269,6 +297,7 @@ func newTopCmd(app *App) *cobra.Command {
 	f.register(cmd)
 	cmd.Flags().IntVarP(&n, "count", "n", 25, "how many files")
 	cmd.Flags().StringVar(&min, "min-size", "0", "only files at least this big (e.g. 100MB)")
+	cmd.Flags().StringVar(&since, "since", "", "only files modified within this long, e.g. 24h, 7d")
 	return cmd
 }
 

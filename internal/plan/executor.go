@@ -184,7 +184,8 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 			r.Error = err.Error()
 			return r
 		}
-		freed, busy, err := clearDir(ctx, a.Path, a.OlderThan, e.Guard, e.Remove)
+		c := ClearOf(a)
+		freed, busy, err := clearDir(ctx, a.Path, c.OlderThan, max(1, c.Depth), c.guard(e.Guard), e.Remove)
 		r.Freed = freed
 		if err == nil && ctx.Err() != nil {
 			err = fmt.Errorf("interrupted after freeing %d bytes", freed)
@@ -251,10 +252,11 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 	return r
 }
 
-// clearDir removes entries of dir that clearable allows. Entries that cannot
-// be removed (in use, permission) are counted, not fatal. Entries the guard
-// protects are kept; directories holding one are cleared around it.
-func clearDir(ctx context.Context, dir string, olderThan time.Duration, g *Guard, remove func(string) error) (freed int64, busy int, err error) {
+// clearDir removes entries of dir that clearable allows, treating entries
+// depth levels down as the units. Entries that cannot be removed (in use,
+// permission) are counted, not fatal. Entries the guard protects are kept;
+// directories holding one are cleared around it.
+func clearDir(ctx context.Context, dir string, olderThan time.Duration, depth int, g *Guard, remove func(string) error) (freed int64, busy int, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, 0, err
@@ -272,8 +274,8 @@ func clearDir(ctx context.Context, dir string, olderThan time.Duration, g *Guard
 		if ierr != nil {
 			continue
 		}
-		if info.IsDir() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && g.Shelters(p) {
-			f, b, _ := clearDir(ctx, p, olderThan, g, remove)
+		if descend(info, depth, g, p) {
+			f, b, _ := clearDir(ctx, p, olderThan, max(1, depth-1), g, remove)
 			freed += f
 			busy += b
 			continue

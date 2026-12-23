@@ -89,6 +89,16 @@ func (p *Plan) Validate() error {
 			if a.Path == "" || !filepath.IsAbs(a.Path) {
 				return fmt.Errorf("action %d: path must be absolute", a.ID)
 			}
+			if a.Kind == KindClear {
+				if a.Depth < 0 || a.Depth > maxClearDepth {
+					return fmt.Errorf("action %d: clear depth %d out of range", a.ID, a.Depth)
+				}
+				for _, e := range a.Except {
+					if !filepath.IsAbs(e) || !isWithin(filepath.Clean(e), filepath.Clean(a.Path)) {
+						return fmt.Errorf("action %d: except %q is not inside %s", a.ID, e, a.Path)
+					}
+				}
+			}
 		case KindCommand:
 			if len(a.Command) == 0 {
 				return fmt.Errorf("action %d: empty command", a.ID)
@@ -100,6 +110,9 @@ func (p *Plan) Validate() error {
 			}
 		default:
 			return fmt.Errorf("action %d: unknown kind %q", a.ID, a.Kind)
+		}
+		if a.Kind != KindClear && (a.Depth != 0 || len(a.Except) > 0) {
+			return fmt.Errorf("action %d: depth and except apply only to clears", a.ID)
 		}
 	}
 	return nil

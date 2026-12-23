@@ -87,6 +87,7 @@ Then dig deeper:
 dscowboy scan ~ --depth 3                      # what's taking the space
 dscowboy grew ~ --since 7d                     # what grew this week
 dscowboy top ~ -n 30 --min-size 500MB          # the largest files
+dscowboy top ~ --since 7d                      # the largest files written this week
 dscowboy stale ~ --days 365                    # big files untouched for a year
 dscowboy dupes ~/Pictures --plan --keep oldest # trash duplicate copies
 dscowboy junk --root ~/code                    # node_modules, target/, .venv ...
@@ -102,7 +103,7 @@ Run `dscowboy <command> --help` for every option.
 | | What | How |
 |---|---|---|
 | 💽 | **Drives filling up** | `volumes` lists every drive with a fill-up forecast built from its history. |
-| 📈 | **Sudden growth** | Every scan keeps a small record of folder sizes, so `grew` answers "my disk was fine last week, where did 40 GB go?" |
+| 📈 | **Sudden growth** | Every scan keeps a small record of folder sizes, so `grew` answers "my disk was fine last week, where did 40 GB go?" Before there's an earlier scan, it shows how the whole volume's usage changed and where the files written in the last week are. |
 | 🗂️ | **Where the space went** | `scan` shows a folder tree, `top` the largest files, `types` usage by file type, and `stale` the big files nobody has touched in months. |
 | 🧹 | **Junk** | Temp files, the OS trash, browser caches, package managers (npm, yarn, pnpm, pip, uv, Go, Cargo, Gradle, Maven, NuGet, Composer, Bun, Homebrew, Conda), Docker, Hugging Face and other ML caches, Xcode, GPU shader caches, crash dumps and old installers in Downloads. |
 | 🏗️ | **Build output** | With `--root`: `node_modules`, `target/`, `.venv`, `bin/` and `obj/`, Terraform providers and more in your project folders, each with how long its project has been idle. A recent `scan` is reused instead of walking the disk again. |
@@ -175,20 +176,27 @@ config, anything you add to `protected_paths`, and the protected sets below unle
 switch them off.
 
 **Protected sets** are named groups of app data left alone by default. A cleanup that
-contains one (such as your temp folder) clears around it. A plan that names one is
-refused, and Doc can't propose changes to it.
+contains one (such as your temp folder) clears around it, `junk` lists how much each
+holds, and Doc can't propose changes to them. When you do clear one, only what has sat
+untouched for its idle period goes, a whole Claude Code session folder or a whole
+project's transcripts at a time, so sessions in use are never cut into.
 
-| Set | Covers | Default |
-|---|---|---|
-| `claude-sessions` | Claude Code transcripts, checkpoints and prompt history (`~/.claude/projects`, `file-history`, `sessions`, `history.jsonl`; honors `CLAUDE_CONFIG_DIR`) | protected |
-| `claude-scratchpad` | Claude Code's temp folders (`<temp>/claude`, `<temp>/claude-*`): scratchpads, task output, extracted skills, screenshots | protected |
+| Set | Covers | Idle period | Default |
+|---|---|---|---|
+| `claude-sessions` | Claude Code transcripts, checkpoints and prompt history (`~/.claude/projects`, `file-history`, `sessions`, `history.jsonl`; honors `CLAUDE_CONFIG_DIR`) | 30 days | protected |
+| `claude-scratchpad` | Claude Code's temp folders (`<temp>/claude`, `<temp>/claude-*`): session scratchpads, task output, extracted skills, screenshots | 5 days | protected |
 
 ```sh
-dscowboy protect                              # list sets and what they cover
-dscowboy protect off claude-scratchpad        # from now on, temp cleanups include it
-dscowboy clean --include claude-sessions      # one run only: offers transcripts of
-                                              # projects with no session in 30 days
+dscowboy protect                              # sets, their size, and what's idle now
+dscowboy clean claude-scratchpad              # clear the idle part once (you approve it)
+dscowboy clean claude-scratchpad --idle-days 2
+dscowboy clean --all --include claude-sessions  # let one cleanup include a set
+dscowboy protect off claude-scratchpad        # let every cleanup include it
+dscowboy config set idle_days.claude-scratchpad 3
 ```
+
+Naming a set's detector is what lets it in: `clean temp` or `clean --all` never touch
+a protected set.
 
 </details>
 
@@ -217,15 +225,15 @@ long commands print a progress line every 30 seconds.
 |---|---|---|
 | **Find** | `volumes` | Volumes, usage and a fill-up forecast (built from history over time). |
 | | `scan [path]` | Folder tree by size (`--depth`, `--top`, `--diff`). |
-| | `grew [path]` | What grew or shrank since an earlier scan (`--since 7d`, `--min`). |
-| | `top [path]` | Largest files (`-n`, `--min-size`). |
+| | `grew [path]` | What grew or shrank since an earlier scan (`--since 7d`, `--min`); with none yet, recent writes and the volume's history. |
+| | `top [path]` | Largest files (`-n`, `--min-size`, `--since 7d`). |
 | | `types [path]` | Usage by category and extension. |
 | | `stale [path]` | Big files not modified in N days (`--days`, `--min-size`). |
-| | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--under`, `--fresh`, `--list`). |
+| | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--under`, `--fresh`, `--list`, `--idle-days`). |
 | | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`, `--fresh`). |
 | | `vdisks [compact]` | WSL and Docker Desktop virtual disks, and compacting them (Windows). |
 | | `health` | SMART status, temperature, wear and errors. |
-| **Fix** | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--safe-only`, `--under`, `--trash`, `--dry-run`). |
+| **Fix** | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--safe-only`, `--under`, `--trash`, `--dry-run`, `--idle-days`). |
 | | `trash <path...>` | Move files to the OS trash after approval (`--permanent`). |
 | | `plan list\|show\|apply\|rm` | Manage saved plans. |
 | | `undo [plan-id]` | Restore what a plan moved to the trash. |
@@ -234,7 +242,7 @@ long commands print a progress line every 30 seconds.
 | | `ask "<question>"` | One-off question; Doc uses the same tools (`--show-prompt`). |
 | | `--explain` | On `scan`, `grew`, `top`, `types`, `stale`, `junk`, `dupes`, `health`: adds commentary on the results. |
 | **Setup** | `config show\|path\|set\|init` | Settings. |
-| | `protect [on\|off <set>]` | What dscowboy never touches, such as Claude Code sessions. |
+| | `protect [on\|off <set>]` | What dscowboy never touches, such as Claude Code sessions, with sizes. |
 | | `auth set\|remove\|status` | Store API keys in the OS keychain. |
 | | `providers [test]` | Providers, models, privacy and credential status. |
 
@@ -326,6 +334,9 @@ protected_paths:
 protect:                  # built-in sets; both default to true
   claude-sessions: true
   claude-scratchpad: true
+idle_days:                # how long a set's items sit untouched before offered
+  claude-sessions: 30
+  claude-scratchpad: 5
 providers:
   anthropic: { model: claude-sonnet-5-5, privacy: standard }
   ollama:    { model: qwen3:8b, privacy: full, base_url: http://localhost:11434 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
+	"github.com/bogware/disk-space-cowboy/internal/volumes"
 )
 
 func newGrewCmd(app *App) *cobra.Command {
@@ -29,7 +31,11 @@ the previous record, or with the one from --since ago.
 
 Records are kept for 90 days: all of them from the last two days, then one
 per day. A scan of a parent folder counts too, so after scanning your home
-folder you can ask what grew in any big folder inside it.`,
+folder you can ask what grew in any big folder inside it.
+
+With no earlier scan yet, grew shows what it can now: how the whole volume's
+usage changed in its history, and where the files written in the last week
+(or --since, up to 30 days) are.`,
 		Example: `  dscowboy grew ~             # since the previous scan of your home folder
   dscowboy grew ~ --since 7d  # since a week ago
   dscowboy scan ~ --diff      # the folder tree plus a short summary of changes`,
@@ -53,19 +59,15 @@ folder you can ask what grew in any big folder inside it.`,
 			if err != nil {
 				return err
 			}
+			if d == nil {
+				return app.growthWithoutBaseline(cmd.Context(), res, cached, &f, argOr(args, "."), age, min, n)
+			}
 			if app.JSON {
-				if d == nil {
-					return app.printJSON(map[string]any{"root": res.Root, "diff": nil, "message": noBaselineMsg(res.Root)})
-				}
 				return app.printJSON(d)
 			}
 			if cached {
 				fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("(current sizes from a scan %s; --fresh to rescan)",
 					agoText(time.Since(res.ScannedAt)))))
-			}
-			if d == nil {
-				fmt.Fprintln(app.Out, noBaselineMsg(res.Root))
-				return nil
 			}
 			renderDiff(app, d, n, wanted)
 			if f.explain {
@@ -99,6 +101,115 @@ func (app *App) growth(res *scan.Result, f *scanFlags, age time.Duration, min in
 		note = fmt.Sprintf("No scan that old; the oldest on record is from %s.", agoText(time.Since(base.Time)))
 	}
 	return scan.Compare(base, scan.FromResult(res), min, n), note, nil
+}
+
+// volumeTrend is how a whole volume's usage changed, from its history.
+type volumeTrend struct {
+	Volume string    `json:"volume"`
+	Since  time.Time `json:"since"`
+	Before int64     `json:"before_used"`
+	Now    int64     `json:"now_used"`
+}
+
+// growthWithoutBaseline answers grew when there is no earlier scan: the
+// volume's usage history, and where recently written files are.
+func (app *App) growthWithoutBaseline(ctx context.Context, res *scan.Result, cached bool, f *scanFlags, path string,
+	age time.Duration, min int64, n int) error {
+	if res.RecentFiles == nil {
+		// Cached by a version that did not track recent writes.
+		f.fresh = true
+		var err error
+		if res, cached, err = app.runScan(ctx, path, f, 0, 0); err != nil {
+			return err
+		}
+	}
+	if age <= 0 {
+		age = 7 * 24 * time.Hour
+	}
+	window, tracked := scan.RecentWindow(age)
+	rec := scan.Recent(res, window, min, n)
+	vt := app.volumeTrend(ctx, res.Root, age)
+	if app.JSON {
+		return app.printJSON(map[string]any{"root": res.Root, "diff": nil, "message": noBaselineMsg(res.Root),
+			"recent": rec, "volume": vt})
+	}
+	if cached {
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("(current sizes from a scan %s; --fresh to rescan)",
+			agoText(time.Since(res.ScannedAt)))))
+	}
+	fmt.Fprintln(app.Out, noBaselineMsg(res.Root))
+	if vt != nil {
+		fmt.Fprintf(app.Out, "\n%s %s used %s → %s now: %s %s\n", ui.Paint(ui.S.Header, vt.Volume),
+			ui.Bytes(vt.Before), ui.Paint(ui.S.Muted, "on "+vt.Since.Local().Format("Jan 2")), ui.Bytes(vt.Now),
+			signed(vt.Now-vt.Before, true), ui.Paint(ui.S.Muted, "on the whole volume"))
+	}
+	if rec != nil {
+		renderRecent(app, rec, window, tracked, n)
+	}
+	return nil
+}
+
+// volumeTrend compares a volume's usage now with its history: the newest
+// sample at least age old, or failing that the oldest one.
+func (app *App) volumeTrend(ctx context.Context, root string, age time.Duration) *volumeTrend {
+	vols, err := volumes.List(ctx)
+	if err != nil {
+		return nil
+	}
+	v := volumes.ForPath(vols, root)
+	if v == nil {
+		return nil
+	}
+	samples, _ := volumes.NewHistory(app.StateDir).Load()
+	cut := time.Now().Add(-age)
+	var best *volumes.Sample
+	for i := range samples {
+		s := &samples[i]
+		if s.Mountpoint != v.Mountpoint || time.Since(s.Time) < time.Hour {
+			continue
+		}
+		sOld, bestOld := !s.Time.After(cut), best != nil && !best.Time.After(cut)
+		switch {
+		case best == nil,
+			sOld && (!bestOld || s.Time.After(best.Time)),
+			!sOld && !bestOld && s.Time.Before(best.Time):
+			best = s
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return &volumeTrend{Volume: v.Mountpoint, Since: best.Time, Before: best.Used, Now: v.Used}
+}
+
+// renderRecent prints where files written in the window are.
+func renderRecent(app *App, d *scan.Diff, window int, tracked bool, n int) {
+	span := ui.Age(scan.RecentWindows[window])
+	fmt.Fprintf(app.Out, "\n%s %s\n", ui.Paint(ui.S.Header, "Written in the last "+span),
+		ui.Paint(ui.S.Muted, fmt.Sprintf("%s of the %s in %s", ui.Bytes(d.Delta), ui.Bytes(d.After), ui.Sanitize(d.Root))))
+	if !tracked {
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "(scans track writes for up to "+span+")"))
+	}
+	if len(d.Grew) == 0 {
+		fmt.Fprintf(app.Out, "  No folder holds %s or more of it.\n", ui.Bytes(d.Min))
+		return
+	}
+	shown := d.Grew
+	if n > 0 && len(shown) > n {
+		shown = shown[:n]
+	}
+	for _, c := range shown {
+		detail := fmt.Sprintf("  (folder now %s)", ui.Bytes(c.After))
+		if c.Rest {
+			detail = "  (files and small folders directly inside)"
+		}
+		fmt.Fprintf(app.Out, "  %10s  %s%s\n", ui.Paint(ui.S.Size, ui.Bytes(c.Delta)),
+			ui.Paint(ui.S.Path, ui.Sanitize(relTo(d.Root, c.Path))), ui.Paint(ui.S.Muted, detail))
+	}
+	if len(d.Grew) > len(shown) {
+		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("  … %d more", len(d.Grew)-len(shown))))
+	}
+	fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, "A file rewritten in place counts in full, so this is recent activity rather than exact growth."))
 }
 
 func noBaselineMsg(root string) string {

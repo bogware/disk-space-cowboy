@@ -303,7 +303,7 @@ func TestClearKeepsFoldersWithFreshContents(t *testing.T) {
 	if got := ClearableSize(dir, 24*time.Hour); got != 100 {
 		t.Fatalf("ClearableSize = %d, want 100 (live folder kept)", got)
 	}
-	freed, _, err := clearDir(context.Background(), dir, 24*time.Hour, nil, os.RemoveAll)
+	freed, _, err := clearDir(context.Background(), dir, 24*time.Hour, 1, nil, os.RemoveAll)
 	if err != nil || freed != 100 {
 		t.Fatalf("clearDir = %d, %v", freed, err)
 	}
@@ -413,6 +413,9 @@ func TestValidateRejectsTamperedPlans(t *testing.T) {
 		{Actions: []Action{{ID: 1, Kind: KindEmptyTrash}, {ID: 1, Kind: KindEmptyTrash}}},
 		{Actions: []Action{{ID: 1, Kind: KindCompact, Path: "ext4.vhdx"}}},
 		{Actions: []Action{{ID: 1, Kind: KindCompact, Path: filepath.Join(os.TempDir(), "important.docx")}}},
+		{Actions: []Action{{ID: 1, Kind: KindClear, Path: os.TempDir(), Depth: 9}}},
+		{Actions: []Action{{ID: 1, Kind: KindClear, Path: filepath.Join(os.TempDir(), "a"), Except: []string{filepath.Join(os.TempDir(), "b")}}}},
+		{Actions: []Action{{ID: 1, Kind: KindDelete, Path: filepath.Join(os.TempDir(), "a"), Depth: 2}}},
 	} {
 		if err := p.Validate(); err == nil {
 			t.Errorf("Validate accepted %+v", p.Actions)
@@ -503,5 +506,143 @@ func TestApplySavesProgressAfterEachAction(t *testing.T) {
 	}
 	if n := len(saved.Remaining().Actions); n != 2 {
 		t.Errorf("remaining after interruption = %d, want 2", n)
+	}
+}
+
+// writeAged creates files of 100 bytes each, sets every file and folder
+// under dir to old, then makes the fresh ones new again.
+func writeAged(t *testing.T, dir string, files []string, fresh ...string) {
+	t.Helper()
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-10 * 24 * time.Hour)
+	_ = filepath.WalkDir(dir, func(p string, _ fs.DirEntry, _ error) error {
+		return os.Chtimes(p, old, old)
+	})
+	now := time.Now()
+	for _, f := range fresh {
+		_ = os.Chtimes(f, now, now)
+	}
+}
+
+// A depth-2 clear removes or keeps each session folder whole: an idle one
+// goes, one with a single fresh file anywhere inside stays complete.
+func TestClearAtDepthKeepsActiveSessionsWhole(t *testing.T) {
+	dir := t.TempDir()
+	idle := filepath.Join(dir, "s", "111", "scratchpad", "repo", "big.bin")
+	activeOld := filepath.Join(dir, "s", "222", "scratchpad", "clone", "old.bin")
+	activeNew := filepath.Join(dir, "s", "222", "scratchpad", "notes.md")
+	task := filepath.Join(dir, "abc", "sess-1", "tasks", "out.txt")
+	loose := filepath.Join(dir, "stray.txt")
+	writeAged(t, dir, []string{idle, activeOld, activeNew, task, loose}, activeNew)
+
+	c := Clear{OlderThan: 5 * 24 * time.Hour, Depth: 2}
+	if got := c.Size(dir, nil); got != 300 {
+		t.Fatalf("Size = %d, want 300 (idle session, task folder, stray file)", got)
+	}
+	if st := c.Stats(dir, nil); st != (ClearStats{Size: 300, Total: 500, Removed: 3, Kept: 1}) {
+		t.Fatalf("Stats = %+v", st)
+	}
+	// At depth 1 the whole "s" folder is one unit and holds a fresh file.
+	if got := ClearableSize(dir, 5*24*time.Hour); got != 200 {
+		t.Fatalf("depth-1 size = %d, want 200", got)
+	}
+	p := New("t", "t")
+	if _, err := p.AddClearSpec(NewGuard(), dir, "scratch", "claude-scratchpad", c, -1); err != nil {
+		t.Fatal(err)
+	}
+	a := p.Actions[0]
+	if a.Depth != 2 || a.Size != 300 {
+		t.Fatalf("action = %+v", a)
+	}
+	if want := filepath.Join(dir, "*", "*") + " (older than 5 days)"; a.Describe() != want {
+		t.Errorf("Describe = %q, want %q", a.Describe(), want)
+	}
+	e, _ := newTestExecutor(t)
+	rep := e.Apply(context.Background(), p, []int{1}, nil)
+	if rep.OK != 1 || rep.Freed != 300 {
+		t.Fatalf("report = %+v", rep)
+	}
+	for f, survive := range map[string]bool{idle: false, task: false, loose: false, activeOld: true, activeNew: true} {
+		if _, err := os.Stat(f); (err == nil) != survive {
+			t.Errorf("%s exists=%v, want %v", f, err == nil, survive)
+		}
+	}
+	// The grouping folders stay.
+	if _, err := os.Stat(filepath.Join(dir, "s")); err != nil {
+		t.Error("the s folder itself was removed")
+	}
+}
+
+// A session that comes back to life between planning and running is kept:
+// the age rule is applied again when the plan runs.
+func TestClearAtDepthRechecksAgeWhenRun(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "s", "111", "scratchpad", "work.bin")
+	writeAged(t, dir, []string{f})
+	p := New("t", "t")
+	if _, err := p.AddClearSpec(NewGuard(), dir, "scratch", "claude-scratchpad", Clear{OlderThan: 5 * 24 * time.Hour, Depth: 2}, -1); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = os.Chtimes(f, now, now)
+	e, _ := newTestExecutor(t)
+	if rep := e.Apply(context.Background(), p, []int{1}, nil); rep.Freed != 0 {
+		t.Fatalf("freed %d from a session that became active", rep.Freed)
+	}
+	if _, err := os.Stat(f); err != nil {
+		t.Fatal("active session was removed")
+	}
+}
+
+// A clear leaves its Except folders alone, and another action may cover them.
+func TestClearExceptLeavesFolderToItsOwnAction(t *testing.T) {
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "old.tmp")
+	scratch := filepath.Join(dir, "claude", "s", "1", "f.bin")
+	writeAged(t, dir, []string{tmp, scratch})
+	except := filepath.Join(dir, "claude")
+
+	p := New("t", "t")
+	if _, err := p.AddClearSpec(NewGuard(), dir, "temp", "temp", Clear{OlderThan: 24 * time.Hour, Except: []string{except}}, -1); err != nil {
+		t.Fatal(err)
+	}
+	if p.Actions[0].Size != 100 {
+		t.Fatalf("temp size = %d, want 100 (scratch left out)", p.Actions[0].Size)
+	}
+	if want := filepath.Join(dir, "*") + " (older than 1 day, except claude)"; p.Actions[0].Describe() != want {
+		t.Errorf("Describe = %q, want %q", p.Actions[0].Describe(), want)
+	}
+	if _, err := p.AddClearSpec(NewGuard(), except, "scratch", "claude-scratchpad", Clear{OlderThan: 5 * 24 * time.Hour, Depth: 2}, -1); err != nil {
+		t.Fatalf("a clear of an excepted folder was refused: %v", err)
+	}
+	// Without the exception, the two would overlap.
+	q := New("t", "t")
+	if _, err := q.AddClear(NewGuard(), dir, "temp", "temp", 24*time.Hour, -1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.AddClearSpec(NewGuard(), except, "scratch", "x", Clear{Depth: 2}, -1); err == nil {
+		t.Fatal("overlapping clears were accepted")
+	}
+	if _, err := p.AddClearSpec(NewGuard(), dir, "x", "x", Clear{Except: []string{t.TempDir()}}, -1); err == nil {
+		t.Fatal("an exception outside the folder was accepted")
+	}
+
+	e, _ := newTestExecutor(t)
+	rep := e.Apply(context.Background(), p, []int{1}, nil)
+	if rep.OK != 1 || rep.Freed != 100 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if _, err := os.Stat(scratch); err != nil {
+		t.Fatal("the temp clear removed an excepted folder")
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 }

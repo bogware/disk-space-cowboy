@@ -25,6 +25,7 @@ func (app *App) agentDeps() agent.Deps {
 		Plans:     app.Plans(),
 		Executor:  app.Executor(),
 		Exclude:   app.Cfg.Scan.Exclude,
+		Idle:      app.idleWindows(0),
 	}
 }
 

@@ -159,3 +159,55 @@ func TestCacheCoveringFindsSmallestFreshScan(t *testing.T) {
 		t.Error("a scan older than maxAge was used")
 	}
 }
+
+func TestRunTracksRecentWrites(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	const mb = 1 << 20
+	write(t, filepath.Join(root, "new", "today.bin"), 3*mb, now.Add(-time.Hour))
+	write(t, filepath.Join(root, "new", "deep", "lastweek.bin"), 2*mb, now.Add(-3*24*time.Hour))
+	write(t, filepath.Join(root, "month", "a.bin"), mb, now.Add(-20*24*time.Hour))
+	write(t, filepath.Join(root, "old", "b.bin"), 4*mb, now.Add(-90*24*time.Hour))
+
+	res, err := Run(context.Background(), Options{Root: root, Workers: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{3 * mb, 5 * mb, 6 * mb}
+	for i, w := range want {
+		if got := res.Tree.RecentBytes(i); got != w {
+			t.Errorf("root recent[%d] = %d, want %d", i, got, w)
+		}
+	}
+	if n := res.Find(filepath.Join(root, "old")); n.Recent != nil {
+		t.Errorf("old folder recent = %v, want none", n.Recent)
+	}
+	if len(res.RecentFiles) != 3 || len(res.RecentFiles[0]) != 1 || len(res.RecentFiles[1]) != 2 || len(res.RecentFiles[2]) != 3 {
+		t.Fatalf("recent files = %+v", res.RecentFiles)
+	}
+	if filepath.Base(res.RecentFiles[1][0].Path) != "today.bin" {
+		t.Errorf("largest this week = %+v", res.RecentFiles[1][0])
+	}
+
+	d := Recent(res, 1, 0, 10)
+	if d == nil || d.Delta != 5*mb || len(d.Grew) == 0 || len(d.Shrank) != 0 {
+		t.Fatalf("Recent = %+v", d)
+	}
+	// Both folders under new/ hold enough to be listed on their own.
+	got := map[string]int64{}
+	for _, c := range d.Grew {
+		got[c.Path] = c.Delta
+	}
+	if got[filepath.Join(root, "new")] != 3*mb || got[filepath.Join(root, "new", "deep")] != 2*mb || len(got) != 2 {
+		t.Errorf("hotspots = %+v", d.Grew)
+	}
+	if i, ok := RecentWindow(3 * 24 * time.Hour); i != 1 || !ok {
+		t.Errorf("RecentWindow(3d) = %d, %v", i, ok)
+	}
+	if _, ok := RecentWindow(90 * 24 * time.Hour); ok {
+		t.Error("RecentWindow(90d) claims to be tracked")
+	}
+	if Recent(&Result{Tree: res.Tree}, 1, 0, 10) != nil {
+		t.Error("Recent used a scan that did not track recent writes")
+	}
+}

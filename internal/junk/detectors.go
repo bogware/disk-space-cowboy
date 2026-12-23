@@ -57,23 +57,24 @@ func KnownCommand(argv []string) bool {
 var registry = []Detector{
 	{
 		ID: "temp", Name: "Temporary files", Category: "temp",
-		Description: "Files in your temp directory untouched for over a day.",
+		Description: "Files in your temp directory untouched for over a day. Claude Code's folders are left to claude-scratchpad.",
 		Find: func(c *Context) ([]Finding, error) {
-			return dirFinding(os.TempDir(), "Temporary files", Safe, "files in use are skipped", day), nil
+			return tempFinding(c), nil
 		},
 	},
 	{
 		ID: "claude-sessions", Name: "Claude Code transcripts", Category: "app",
-		Description: "Claude Code session transcripts for projects with no new session in 30 days. " +
-			"Only offered when the claude-sessions protection is off.",
-		Find: func(c *Context) ([]Finding, error) {
-			dir := c.Getenv("CLAUDE_CONFIG_DIR")
-			if dir == "" {
-				dir = filepath.Join(c.Home, ".claude")
-			}
-			return dirFinding(filepath.Join(dir, "projects"), "Claude Code transcripts", Review,
-				"projects with no new session in 30 days; --resume can't reopen them", 30*day), nil
-		},
+		Description: "Claude Code session transcripts for projects with no new session in 30 days " +
+			"(idle_days.claude-sessions). Protected by default: name it, as in `clean claude-sessions`, " +
+			"or use --include claude-sessions.",
+		Find: claudeSessions,
+	},
+	{
+		ID: "claude-scratchpad", Name: "Claude Code scratchpad", Category: "temp",
+		Description: "Claude Code session scratchpads and task output untouched for 5 days " +
+			"(idle_days.claude-scratchpad); each session's folder goes whole or stays whole. Protected by " +
+			"default: name it, as in `clean claude-scratchpad`, or use --include claude-scratchpad.",
+		Find: claudeScratch,
 	},
 	{
 		ID: "trash", Name: "Trash / Recycle Bin", Category: "trash",
