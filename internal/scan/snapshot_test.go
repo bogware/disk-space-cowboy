@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -209,5 +210,23 @@ func TestPruneKeepsBigFolders(t *testing.T) {
 	p := Prune(tree)
 	if len(p.Kids) != 1 || p.Kids[0].Name != "big" || !p.Trunc {
 		t.Fatalf("prune kept %+v trunc=%v", p.Kids, p.Trunc)
+	}
+}
+
+// moss\scratch on Dec 29: hundreds of small run folders were deleted while
+// bigger new ones arrived, so the folder lost space spread over many small
+// children yet grew overall. The shrink is a Rest change, not a change of
+// the folder as a whole.
+func TestCompareSpreadShrinkInGrowingFolderIsRest(t *testing.T) {
+	var oldKids []*SnapNode
+	for i := range 10 {
+		oldKids = append(oldKids, node(fmt.Sprintf("run%d", i), 50))
+	}
+	base := node("/r", 1000, node("x", 1000, oldKids...))
+	cur := node("/r", 1400, node("x", 1400, node("new", 900)))
+	d := Compare(snapAt(time.Now().Add(-time.Hour), base), snapAt(time.Now(), cur), 100, 10)
+	c := findChange(d.Shrank, filepath.Join("/r", "x"))
+	if c == nil || !c.Rest || c.Delta != -500 {
+		t.Fatalf("shrank = %+v", d.Shrank)
 	}
 }

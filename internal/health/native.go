@@ -28,7 +28,8 @@ const psScript = `$ErrorActionPreference='SilentlyContinue';` +
 	`Get-PhysicalDisk | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter;` +
 	`[pscustomobject]@{Name=$_.FriendlyName; Serial=$_.SerialNumber; Media=[string]$_.MediaType; Bus=[string]$_.BusType;` +
 	`Size=[int64]$_.Size; Health=[string]$_.HealthStatus; Temp=$r.Temperature; Wear=$r.Wear; Hours=$r.PowerOnHours;` +
-	`ReadErr=$r.ReadErrorsUncorrected} } | ConvertTo-Json -Compress`
+	`ReadErr=$r.ReadErrorsUncorrected;` +
+	`Volumes=(($_ | Get-Disk | Get-Partition | Where-Object DriveLetter | ForEach-Object { [string]$_.DriveLetter + ':' }) -join ',')} } | ConvertTo-Json -Compress`
 
 type winDisk struct {
 	Name    string `json:"Name"`
@@ -41,6 +42,7 @@ type winDisk struct {
 	Wear    *int   `json:"Wear"`
 	Hours   *int64 `json:"Hours"`
 	ReadErr *int64 `json:"ReadErr"`
+	Volumes string `json:"Volumes"`
 }
 
 func windowsDisks(ctx context.Context, run Runner) ([]Disk, error) {
@@ -90,6 +92,11 @@ func windowsDisks(ctx context.Context, run Runner) ([]Disk, error) {
 		d.WearPercentUsed = w.Wear
 		d.PowerOnHours = w.Hours
 		d.MediaErrors = w.ReadErr
+		for _, v := range strings.Split(w.Volumes, ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				d.Volumes = append(d.Volumes, v)
+			}
+		}
 		if d.TemperatureC == nil && d.PowerOnHours == nil {
 			d.Notes = append(d.Notes, "detailed counters need an Administrator terminal")
 		}
@@ -190,7 +197,49 @@ func linuxDisks() ([]Disk, error) {
 			}
 		}
 		d.Notes = append(d.Notes, "no SMART data without smartctl")
+		d.Volumes = linuxMounts(n)
 		disks = append(disks, d)
 	}
 	return disks, nil
+}
+
+// linuxMounts lists where partitions of disk (e.g. sda, nvme0n1) are mounted.
+func linuxMounts(disk string) []string {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || !strings.HasPrefix(fields[0], "/dev/") {
+			continue
+		}
+		if partOf(strings.TrimPrefix(fields[0], "/dev/"), disk) {
+			out = append(out, strings.ReplaceAll(fields[1], `\040`, " "))
+		}
+	}
+	return out
+}
+
+// partOf reports whether device dev (sda1, nvme0n1p2) is disk or one of its partitions.
+func partOf(dev, disk string) bool {
+	if dev == disk {
+		return true
+	}
+	rest, ok := strings.CutPrefix(dev, disk)
+	if !ok || rest == "" {
+		return false
+	}
+	// Disks named with a trailing digit (nvme0n1, mmcblk0) number their
+	// partitions after a "p"; nvme0n10 is another namespace, not a partition.
+	if last := disk[len(disk)-1]; last >= '0' && last <= '9' {
+		if rest, ok = strings.CutPrefix(rest, "p"); !ok {
+			return false
+		}
+	}
+	_, err := strconv.Atoi(rest)
+	return err == nil
 }

@@ -39,6 +39,12 @@ type Disk struct {
 	PendingSectors     *int64   `json:"pending_sectors,omitempty"`
 	MediaErrors        *int64   `json:"media_errors,omitempty"`
 	Notes              []string `json:"notes,omitempty"`
+	// Volumes on the disk (drive letters or mount points), when known.
+	Volumes []string `json:"volumes,omitempty"`
+	// Score (0-100), Grade (A-F) and the Reasons for them, set by Rate.
+	Score   int      `json:"score,omitempty"`
+	Grade   string   `json:"grade,omitempty"`
+	Reasons []Reason `json:"reasons,omitempty"`
 }
 
 // Report is the full health report.

@@ -35,7 +35,7 @@ func TestReadDirMatchesOSReadDir(t *testing.T) {
 	write(t, filepath.Join(dir, "big.bin"), 300<<10, mod)
 	write(t, filepath.Join(dir, "sub", "x"), 1, time.Time{})
 
-	got, err := readDir(dir, false)
+	got, _, err := readDir(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

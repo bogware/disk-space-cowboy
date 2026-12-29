@@ -6,6 +6,27 @@ All notable changes are documented here. This project follows
 ## [Unreleased]
 
 ### Added
+- `doctor` examines every disk and prescribes fixes, most urgent first:
+  back up a failing disk, free space on volumes that are nearly full or
+  filling fast, review what grew. `doctor --plan` puts the safe cleanups on
+  those volumes into one plan for approval; the rest are commands to run.
+- `health` scores each disk from 0 to 100 (A to F) and lists what cost each
+  point: SMART status, pending and reallocated sectors, read errors, wear,
+  temperature, age, and how full its volumes are and how fast they fill.
+- Stopped scans continue where they left off. Progress is saved while a scan
+  runs and when Ctrl-C stops it; running the same command again picks it up
+  (`--fresh` starts over). `--time-limit` and `--max-files` stop a scan early
+  with a partial result, marked as such.
+- `--refresh` on every scan command rereads only folders that changed since
+  the last complete scan, from a per-folder record each complete scan saves.
+  On a 5.1 TB drive with 2.4M folders it took 1 minute instead of 5 1/2.
+  Paths dscowboy itself changed are always reread.
+- Scans of spinning disks use 2 readers at background I/O priority instead
+  of 2 per CPU core: 24 readers kept a 6 TB drive 100% busy with a queue of
+  29, slowing everything else on it. `--gentle` (or `scan.gentle: true`)
+  uses 1 reader and keeps the disk idle half the time; `--disk-use N` sets
+  the share.
+- The scan progress line shows roughly how far along it is.
 - `junk` and `protect` show how much each protected set holds and how much of
   it is idle, with the command that clears the idle part. The Claude Code
   scratchpad could reach 100 GB without being mentioned.
@@ -25,6 +46,16 @@ All notable changes are documented here. This project follows
 - `top --since 7d` lists the largest files written in that time.
 
 ### Fixed
+- A scan's cached result counted as fresh from when the scan started, so a
+  long scan was stale by the time it finished and the next command scanned
+  again.
+- `grew` showed a folder whose change was spread over many small subfolders
+  with its whole size change next to a different delta (e.g. "-22.2 GB" for
+  "1.37 TB → 1.71 TB"); it now says the change is spread inside. Folders too
+  small to record before read "new, or under 1 MB before" instead of
+  "under 1.00 MB →".
+- `scan --json` includes each folder's recent-write bytes.
+- `.bin` files are no longer counted as AI models in `types`.
 - The fill-up forecast now starts its trend after the latest cleanup. Fitting
   a line through a cleanup said "full in ~24 days" for a drive filling at
   20 GB/day with 11 GB free. Right after a cleanup it uses the rate from

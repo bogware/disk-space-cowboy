@@ -446,6 +446,11 @@ func (r *repl) command(ctx context.Context, line string) (quit bool) {
 			fmt.Fprintln(r.out, err)
 			return false
 		}
+		var paths []string
+		for _, e := range restored {
+			paths = append(paths, e.Path)
+		}
+		_ = r.opts.Deps.ScanCache.Changed(paths)
 		_ = r.opts.Deps.ScanCache.Clear()
 		fmt.Fprintf(r.out, "Restored %d item(s).", len(restored))
 		if len(failed) > 0 {

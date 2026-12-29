@@ -126,7 +126,10 @@ func (a *App) Executor() *plan.Executor {
 		e.Compact = vdisk.Compact
 	}
 	cache := a.ScanCache()
-	e.AfterChange = func() { _ = cache.Clear() }
+	e.AfterChange = func(paths []string) {
+		_ = cache.Changed(paths)
+		_ = cache.Clear()
+	}
 	plans := a.Plans()
 	e.Checkpoint = func(p *plan.Plan) { _ = plans.Save(p) }
 	return e
