@@ -75,3 +75,37 @@ func TestSmallFilesExactWithoutFullHash(t *testing.T) {
 		t.Fatalf("res = %+v err=%v", res, err)
 	}
 }
+
+func TestAddLinksToPlanLeavesRecentGroupsOut(t *testing.T) {
+	root := t.TempDir()
+	img := bytes.Repeat([]byte("machine"), 30000)
+	log := bytes.Repeat([]byte("running"), 30000)
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	for _, run := range []string{"run1", "run2", "run3"} {
+		put(t, filepath.Join(root, run, "disk.img"), img, old)
+	}
+	put(t, filepath.Join(root, "run1", "live.log"), log, old)
+	put(t, filepath.Join(root, "run2", "live.log"), log, time.Now()) // still being written
+
+	res, err := Find(context.Background(), Options{Roots: []string{root}, MinSize: 100})
+	if err != nil || len(res.Groups) != 2 {
+		t.Fatalf("groups = %+v, %v", res.Groups, err)
+	}
+	rule, _ := ParseKeep("oldest")
+	p := plan.New("t", "test")
+	skips, errs := AddLinksToPlan(p, plan.NewGuard(), res.Groups, rule, 30*24*time.Hour)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	if skips.Recent != 1 || skips.Elsewhere != 0 {
+		t.Errorf("skips = %+v", skips)
+	}
+	if len(p.Actions) != 2 {
+		t.Fatalf("actions = %+v", p.Actions)
+	}
+	for _, a := range p.Actions {
+		if a.Kind != plan.KindLink || filepath.Base(a.Path) != "disk.img" || a.Keep == "" || a.Keep == a.Path {
+			t.Errorf("action = %+v", a)
+		}
+	}
+}

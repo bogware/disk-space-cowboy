@@ -256,7 +256,7 @@ func (r *repl) wire() {
 var toolLabels = map[string]string{
 	"list_volumes": "checking volumes", "scan_directory": "scanning", "largest_files": "finding largest files in",
 	"file_types": "tallying file types in", "stale_files": "looking for stale files in", "find_junk": "hunting junk",
-	"find_duplicates": "looking for duplicates in", "disk_health": "checking disk health", "list_plans": "reviewing plans",
+	"find_duplicates": "looking for duplicates in", "disk_health": "checking disk health", "doctor": "examining your disks", "list_plans": "reviewing plans",
 	"propose_plan": "proposing a plan:",
 }
 

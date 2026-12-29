@@ -437,3 +437,86 @@ func TestClaudeScratchProtectedReportsSize(t *testing.T) {
 		}
 	}
 }
+
+// recordOf scans root and returns the record a complete scan leaves.
+func recordOf(t *testing.T, root string) *scan.State {
+	t.Helper()
+	var rec *scan.State
+	_, err := scan.Run(context.Background(), scan.Options{Root: root, Workers: 2, Save: func(s *scan.State) error {
+		if s.Complete() {
+			rec = s
+		}
+		return nil
+	}})
+	if err != nil || rec == nil {
+		t.Fatalf("scan: %v, record %v", err, rec != nil)
+	}
+	return rec
+}
+
+func TestStrayCachesFoundInSavedScans(t *testing.T) {
+	old := minStray
+	minStray = 1 << 20
+	t.Cleanup(func() { minStray = old })
+	root := t.TempDir()
+	hub := filepath.Join(root, "AI", "hf_cache", "hub")
+	mk(t, filepath.Join(hub, "models--org--big", "blobs", "abc"), 3<<20)
+	mk(t, filepath.Join(hub, "models--org--big", "snapshots", "rev", "x"), 10)
+	mk(t, filepath.Join(hub, ".locks", "models--org--big", "abc.lock"), 10) // no blobs: not a cache root
+	uv := filepath.Join(root, "proj", "cache", "uv")
+	mk(t, filepath.Join(uv, "CACHEDIR.TAG"), 10)
+	mk(t, filepath.Join(uv, "archive-v0", "a"), 1<<20)
+	mk(t, filepath.Join(uv, "wheels-v5", "b"), 1<<20)
+	npm := filepath.Join(root, "tools", "npm-cache")
+	mk(t, filepath.Join(npm, "_cacache", "index-v5", "i"), 10)
+	mk(t, filepath.Join(npm, "_cacache", "content-v2", "c"), 2<<20)
+	mk(t, filepath.Join(npm, "_logs", "debug.log"), 10)
+	// Looks like a uv cache by name but has no tag: left alone.
+	mk(t, filepath.Join(root, "fake", "archive-v0", "a"), 2<<20)
+	mk(t, filepath.Join(root, "fake", "wheels-v5", "b"), 2<<20)
+
+	rec := recordOf(t, root)
+	c := DefaultContext(context.Background())
+	rep, err := Run(context.Background(), Options{Only: []string{"stray-caches"}, Records: func() []*scan.State { return []*scan.State{rec} }}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range rep.Findings {
+		got[f.Path] = f.Name + " " + f.Safety
+	}
+	want := map[string]string{
+		hub:                            "Hugging Face cache review",
+		uv:                             "uv cache safe",
+		filepath.Join(npm, "_cacache"): "npm cache safe",
+	}
+	if len(got) != len(want) {
+		t.Errorf("findings = %v", got)
+	}
+	for p, w := range want {
+		if got[p] != w {
+			t.Errorf("%s = %q, want %q (all: %v)", p, got[p], w, got)
+		}
+	}
+
+	// A cache another detector reports is left to it.
+	both := dropStrayOverlaps([]Finding{
+		{Detector: "stray-caches", Path: hub},
+		{Detector: "ml-caches", Path: hub},
+		{Detector: "stray-caches", Path: uv},
+	})
+	if len(both) != 2 || both[0].Detector != "ml-caches" || both[1].Path != uv {
+		t.Errorf("overlaps kept: %+v", both)
+	}
+
+	// Gone since the scan: not reported.
+	if err := os.RemoveAll(hub); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ = Run(context.Background(), Options{Only: []string{"stray-caches"}, Records: func() []*scan.State { return []*scan.State{rec} }}, c)
+	for _, f := range rep.Findings {
+		if f.Path == hub {
+			t.Error("reported a cache that is gone")
+		}
+	}
+}

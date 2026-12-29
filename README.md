@@ -90,6 +90,8 @@ dscowboy top ~ -n 30 --min-size 500MB          # the largest files
 dscowboy top ~ --since 7d                      # the largest files written this week
 dscowboy stale ~ --days 365                    # big files untouched for a year
 dscowboy dupes ~/Pictures --plan --keep oldest # trash duplicate copies
+dscowboy dupes ~/datasets --link               # keep every copy, store the bytes once
+dscowboy scratch add ~/runs --idle-days 14     # old run folders become cleanable
 dscowboy junk --root ~/code                    # node_modules, target/, .venv ...
 dscowboy clean dev-artifacts --root ~/code --safe-only
 dscowboy health                                # a 0-100 score per disk, with reasons
@@ -107,9 +109,10 @@ Run `dscowboy <command> --help` for every option.
 | 💽 | **Drives filling up** | `volumes` lists every drive with a fill-up forecast built from its history. |
 | 📈 | **Sudden growth** | Every scan keeps a small record of folder sizes, so `grew` answers "my disk was fine last week, where did 40 GB go?" Before there's an earlier scan, it shows how the whole volume's usage changed and where the files written in the last week are. |
 | 🗂️ | **Where the space went** | `scan` shows a folder tree, `top` the largest files, `types` usage by file type, and `stale` the big files nobody has touched in months. |
-| 🧹 | **Junk** | Temp files, the OS trash, browser caches, package managers (npm, yarn, pnpm, pip, uv, Go, Cargo, Gradle, Maven, NuGet, Composer, Bun, Homebrew, Conda), Docker, Hugging Face and other ML caches, Xcode, GPU shader caches, crash dumps and old installers in Downloads. |
+| 🧹 | **Junk** | Temp files, the OS trash, browser caches, package managers (npm, yarn, pnpm, pip, uv, Go, Cargo, Gradle, Maven, NuGet, Composer, Bun, Homebrew, Conda), Docker, Hugging Face and other ML caches, Xcode, GPU shader caches, crash dumps and old installers in Downloads. Hugging Face, Ollama, pip, uv, npm and PyTorch caches moved somewhere else (`HF_HOME`, `cache_dir=`, `OLLAMA_MODELS`) are found in your saved scans. |
+| 🧪 | **Scratch folders** | Declare folders of rolling work (test runs, renders, experiments) with `scratch add`; entries untouched for their idle days are offered, each whole or not at all. |
 | 🏗️ | **Build output** | With `--root`: `node_modules`, `target/`, `.venv`, `bin/` and `obj/`, Terraform providers and more in your project folders, each with how long its project has been idle. A recent `scan` is reused instead of walking the disk again. |
-| 👯 | **Duplicates** | `dupes` matches by size, then a partial hash, then a full SHA-256, so files are only called duplicates when every byte matches. Hard links aren't counted twice, hashes are remembered between runs, and spinning disks are read one file at a time. |
+| 👯 | **Duplicates** | `dupes` matches by size, then a partial hash, then a full SHA-256, so files are only called duplicates when every byte matches. Hard links aren't counted twice, hashes are remembered between runs, and spinning disks are read one file at a time. `--link` keeps every copy and saves the space anyway, by making the copies hard links to one file. |
 | 🐳 | **WSL and Docker disks** (Windows) | `vdisks` finds the `.vhdx` images that grow but never shrink. From an Administrator terminal, `vdisks compact` shrinks them after you approve. |
 | 🩺 | **Failing disks** | `health` scores each disk from 0 to 100 with the reasons: SMART data through `smartctl` when it's installed, else what the OS reports (Windows Storage, `diskutil`, sysfs), plus how full its volumes are and how fast they're filling. `doctor` turns that into fixes, most urgent first. |
 | 🐢 | **Big, slow drives** | Scans of spinning disks read with 2 readers at background I/O priority, so they don't monopolize the disk; `--gentle` and `--disk-use` hold back further. A stopped scan (Ctrl-C, `--time-limit`) continues where it left off, and `--refresh` rereads only folders that changed since the last complete scan. |
@@ -233,7 +236,7 @@ long commands print a progress line every 30 seconds.
 | | `types [path]` | Usage by category and extension. |
 | | `stale [path]` | Big files not modified in N days (`--days`, `--min-size`). |
 | | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--under`, `--fresh`, `--list`, `--idle-days`). |
-| | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`, `--fresh`). |
+| | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`, `--link`, `--fresh`). |
 | | `vdisks [compact]` | WSL and Docker Desktop virtual disks, and compacting them (Windows). |
 | | `health` | A score (A–F) per disk from SMART status, errors, wear, temperature, age and space. |
 | | `doctor` | Checkup plus prescriptions, most urgent first (`--plan`, `--root`, `--dry-run`). |
@@ -247,6 +250,7 @@ long commands print a progress line every 30 seconds.
 | | `--explain` | On `scan`, `grew`, `top`, `types`, `stale`, `junk`, `dupes`, `health`: adds commentary on the results. |
 | **Setup** | `config show\|path\|set\|init` | Settings. |
 | | `protect [on\|off <set>]` | What dscowboy never touches, such as Claude Code sessions, with sizes. |
+| | `scratch [add\|rm <folder>]` | Folders of rolling work whose idle entries can go (`--idle-days`). |
 | | `auth set\|remove\|status` | Store API keys in the OS keychain. |
 | | `providers [test]` | Providers, models, privacy and credential status. |
 
@@ -342,6 +346,9 @@ protect:                  # built-in sets; both default to true
 idle_days:                # how long a set's items sit untouched before offered
   claude-sessions: 30
   claude-scratchpad: 5
+scratch:                  # folders of rolling work (dscowboy scratch add)
+  - path: E:\runs
+    idle_days: 21         # 14 when not set
 providers:
   anthropic: { model: claude-sonnet-5-5, privacy: standard }
   ollama:    { model: qwen3:8b, privacy: full, base_url: http://localhost:11434 }

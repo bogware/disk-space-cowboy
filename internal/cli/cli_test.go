@@ -590,3 +590,65 @@ func TestGrewWithoutBaselineShowsRecentWrites(t *testing.T) {
 		t.Errorf("bad --since exit = %d", code)
 	}
 }
+
+func TestScratchFolders(t *testing.T) {
+	dir := cliEnv(t)
+	runs := filepath.Join(t.TempDir(), "runs") // outside dscowboy's own (protected) folders
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	for _, run := range []string{"run-old", "run-new"} {
+		mk := filepath.Join(runs, run, "out", "image.bin")
+		if err := os.MkdirAll(filepath.Dir(mk), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mk, make([]byte, 2<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if run == "run-old" {
+			for _, p := range []string{mk, filepath.Dir(mk), filepath.Join(runs, run)} {
+				_ = os.Chtimes(p, old, old)
+			}
+		}
+	}
+
+	if code, out, _ := runCLI(t, "scratch"); code != ExitOK || !strings.Contains(out, "No scratch folders yet") {
+		t.Fatalf("empty list: %d %s", code, out)
+	}
+	if code, _, _ := runCLI(t, "scratch", "add", filepath.VolumeName(dir)+string(filepath.Separator)); code != ExitUsage {
+		t.Errorf("a whole drive was accepted: %d", code)
+	}
+	if code, _, _ := runCLI(t, "scratch", "add", filepath.Join(dir, "missing")); code == ExitOK {
+		t.Error("a missing folder was accepted")
+	}
+	code, out, errs := runCLI(t, "scratch", "add", runs, "--idle-days", "21")
+	if code != ExitOK || !strings.Contains(out, "21 days") || !strings.Contains(out, "1 entry untouched for 21 days") {
+		t.Fatalf("add: %d %s %s", code, out, errs)
+	}
+
+	// clean offers the old run whole and keeps the new one.
+	code, out, errs = runCLI(t, "--json", "clean", "scratch-folders")
+	if code != ExitOK {
+		t.Fatalf("clean: %d %s", code, errs)
+	}
+	var p plan.Plan
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatalf("bad JSON: %v\n%s", err, out)
+	}
+	if len(p.Actions) != 1 || p.Actions[0].Path != plan.Canonical(runs) || p.Actions[0].Size != 2<<20 ||
+		p.Actions[0].Depth > 1 || p.Actions[0].OlderThan != 21*24*time.Hour {
+		t.Fatalf("plan = %+v", p.Actions)
+	}
+	if _, err := os.Stat(filepath.Join(runs, "run-old")); err != nil {
+		t.Fatal("deleted without approval")
+	}
+	// --idle-days for one run: nothing is 60 days old.
+	if code, out, _ = runCLI(t, "clean", "scratch-folders", "--idle-days", "60"); code != ExitOK || !strings.Contains(out, "Nothing to clean up") {
+		t.Fatalf("clean --idle-days 60: %s", out)
+	}
+
+	if code, _, errs = runCLI(t, "scratch", "rm", runs); code != ExitOK {
+		t.Fatalf("rm: %s", errs)
+	}
+	if code, _, _ = runCLI(t, "scratch", "rm", runs); code != ExitUsage {
+		t.Errorf("second rm = %d", code)
+	}
+}

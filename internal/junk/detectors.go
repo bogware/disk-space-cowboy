@@ -302,6 +302,18 @@ var registry = []Detector{
 		},
 	},
 	{
+		ID: "scratch-folders", Name: "Scratch folders", Category: "temp",
+		Description: "Entries of the folders you declared with `dscowboy scratch add`, untouched for their idle days " +
+			"(14 unless set); each goes whole or stays whole.",
+		Find: findScratch,
+	},
+	{
+		ID: "stray-caches", Name: "Caches in other places", Category: "package-cache",
+		Description: "Hugging Face, Ollama, pip, uv, npm and PyTorch caches moved out of their usual places " +
+			"(HF_HOME, cache_dir=, OLLAMA_MODELS ...), found in your saved scans: scan a drive to search it.",
+		Find: findStrayCaches,
+	},
+	{
 		ID: "docker", Name: "Docker leftovers", Category: "containers",
 		Description: "Stopped containers, dangling images, unused networks and build cache.",
 		Find:        findDocker,

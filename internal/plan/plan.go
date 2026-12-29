@@ -27,6 +27,10 @@ const (
 	// KindCompact compacts a WSL or Docker Desktop virtual disk so Windows
 	// gets back space the Linux side already freed. Nothing inside changes.
 	KindCompact Kind = "compact-vdisk"
+	// KindLink replaces a duplicate with a hard link to the copy kept, so
+	// one file has both names. No data is lost, but it can't be undone: the
+	// two names then share every later change.
+	KindLink Kind = "link"
 )
 
 // Reversible reports whether the kind can be undone by dscowboy.
@@ -61,6 +65,8 @@ type Action struct {
 	// Keep is the copy that must survive when this action removes a
 	// duplicate; the executor refuses if it is gone or is the same file.
 	Keep string `json:"keep,omitempty"`
+	// KeepPrint is the kept copy's state at planning time, for links.
+	KeepPrint *Fingerprint `json:"keep_fingerprint,omitempty"`
 	// Done marks an action that already ran successfully.
 	Done bool `json:"done,omitempty"`
 }
@@ -196,6 +202,41 @@ func (p *Plan) AddPath(g *Guard, kind Kind, path, reason, category string, size 
 		Reason:      reason,
 		Category:    category,
 		Fingerprint: fp,
+	})
+	return &p.Actions[len(p.Actions)-1], nil
+}
+
+// AddLink appends an action replacing the file at path with a hard link to
+// keep, an identical copy on the same volume.
+func (p *Plan) AddLink(g *Guard, path, keep, reason, category string) (*Action, error) {
+	abs, keepAbs := Canonical(path), Canonical(keep)
+	if err := g.Check(abs); err != nil {
+		return nil, err
+	}
+	if err := p.checkOverlap(abs, nil); err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	kinfo, err := os.Lstat(keepAbs)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !info.Mode().IsRegular() || !kinfo.Mode().IsRegular():
+		return nil, fmt.Errorf("%s: only regular files can be linked", abs)
+	case info.Size() != kinfo.Size():
+		return nil, fmt.Errorf("%s: not the same size as %s", abs, keepAbs)
+	case os.SameFile(info, kinfo):
+		return nil, fmt.Errorf("%s is already the same file as %s", abs, keepAbs)
+	}
+	p.Actions = append(p.Actions, Action{
+		ID: len(p.Actions) + 1, Kind: KindLink, Path: abs, Keep: keepAbs, Size: info.Size(),
+		Reason: reason, Category: category,
+		Fingerprint: &Fingerprint{Size: info.Size(), ModTime: info.ModTime()},
+		KeepPrint:   &Fingerprint{Size: kinfo.Size(), ModTime: kinfo.ModTime()},
 	})
 	return &p.Actions[len(p.Actions)-1], nil
 }

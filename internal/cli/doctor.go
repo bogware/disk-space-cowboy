@@ -315,6 +315,27 @@ func diskName(d health.Disk) string {
 	return d.Device
 }
 
+// doctorReport examines and diagnoses without any output, for Doc. Serial
+// numbers are left out.
+func (app *App) doctorReport(ctx context.Context) (*diagnosis, error) {
+	c, err := app.examine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range c.Health.Disks {
+		c.Health.Disks[i].Serial = ""
+	}
+	opts, err := app.junkOptions(junkRun{})
+	if err != nil {
+		return nil, err
+	}
+	rep, err := junk.Run(ctx, opts, nil)
+	if err != nil {
+		return nil, err
+	}
+	return app.diagnose(c, rep), nil
+}
+
 func newDoctorCmd(app *App) *cobra.Command {
 	var (
 		roots  []string

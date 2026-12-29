@@ -103,6 +103,10 @@ func (p *Plan) Validate() error {
 			if len(a.Command) == 0 {
 				return fmt.Errorf("action %d: empty command", a.ID)
 			}
+		case KindLink:
+			if !filepath.IsAbs(a.Path) || !filepath.IsAbs(a.Keep) || samePath(a.Path, a.Keep) {
+				return fmt.Errorf("action %d: a link needs two different absolute paths", a.ID)
+			}
 		case KindEmptyTrash:
 		case KindCompact:
 			if !filepath.IsAbs(a.Path) || !strings.EqualFold(filepath.Ext(a.Path), ".vhdx") {

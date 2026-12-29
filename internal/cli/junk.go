@@ -55,34 +55,49 @@ func (app *App) idleWindows(idleDays int) map[string]time.Duration {
 		}
 		out[id] = time.Duration(n) * 24 * time.Hour
 	}
+	if idleDays > 0 { // otherwise each scratch folder's own
+		out["scratch-folders"] = time.Duration(idleDays) * 24 * time.Hour
+	}
 	return out
 }
 
-func (app *App) runJunk(ctx context.Context, r junkRun) (*junk.Report, error) {
+// junkOptions turns a run's flags into detector options.
+func (app *App) junkOptions(r junkRun) (junk.Options, error) {
 	roots, err := expandPaths(r.roots)
 	if err != nil {
-		return nil, err
+		return junk.Options{}, err
 	}
 	under, err := expandPaths(r.under)
+	if err != nil {
+		return junk.Options{}, err
+	}
+	opts := junk.Options{Only: r.only, Roots: roots, Under: under, Guard: app.Guard(),
+		Idle: app.idleWindows(r.idleDays)}
+	cache := app.ScanCache()
+	opts.Records = cache.Records
+	opts.Scratch = app.scratchRules()
+	if !r.fresh {
+		opts.SavedScan = func(root string) *scan.Result {
+			res, _ := cache.Covering(root, savedScanMaxAge)
+			return res
+		}
+	}
+	return opts, nil
+}
+
+func (app *App) runJunk(ctx context.Context, r junkRun) (*junk.Report, error) {
+	opts, err := app.junkOptions(r)
 	if err != nil {
 		return nil, err
 	}
 	prog := &junk.Progress{}
+	opts.Progress = prog
 	sp := app.startSpinner(func() string {
 		if n := prog.Dirs.Load(); n > 0 {
 			return fmt.Sprintf("Checking caches, temp files and leftovers… %s project folders searched", ui.Count(n))
 		}
 		return "Checking caches, temp files and leftovers…"
 	})
-	opts := junk.Options{Only: r.only, Roots: roots, Under: under, Guard: app.Guard(), Progress: prog,
-		Idle: app.idleWindows(r.idleDays)}
-	if !r.fresh {
-		cache := app.ScanCache()
-		opts.SavedScan = func(root string) *scan.Result {
-			res, _ := cache.Covering(root, savedScanMaxAge)
-			return res
-		}
-	}
 	rep, err := junk.Run(ctx, opts, nil)
 	sp.Stop()
 	return rep, err

@@ -26,6 +26,18 @@ func (app *App) agentDeps() agent.Deps {
 		Executor:  app.Executor(),
 		Exclude:   app.Cfg.Scan.Exclude,
 		Idle:      app.idleWindows(0),
+		Scratch:   app.scratchRules(),
+		Checkup: func(ctx context.Context) (any, error) {
+			c, err := app.examine(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for i := range c.Health.Disks {
+				c.Health.Disks[i].Serial = ""
+			}
+			return c, nil
+		},
+		Doctor: func(ctx context.Context) (any, error) { return app.doctorReport(ctx) },
 	}
 }
 
