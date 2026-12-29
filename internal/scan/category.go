@@ -12,7 +12,7 @@ var categories = map[string][]string{
 	"binary":     {".dll", ".so", ".dylib", ".a", ".lib", ".o", ".obj", ".pdb", ".jar", ".class", ".wasm", ".node", ".pyc"},
 	"database":   {".db", ".sqlite", ".sqlite3", ".mdb", ".accdb", ".ldb", ".mdf", ".ndf", ".pst", ".ost"},
 	"log":        {".log", ".etl", ".evtx", ".trace", ".dmp", ".hprof"},
-	"model":      {".gguf", ".safetensors", ".ckpt", ".pt", ".pth", ".onnx", ".bin", ".h5"},
+	"model":      {".gguf", ".safetensors", ".ckpt", ".pt", ".pth", ".onnx", ".h5"}, // not .bin: weights, disc images, ROMs and data all use it
 	"temporary":  {".tmp", ".temp", ".bak", ".old", ".swp", ".part", ".crdownload"},
 }
 

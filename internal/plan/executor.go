@@ -53,8 +53,10 @@ type Executor struct {
 	// Compact compacts a virtual disk and returns its new size. nil means
 	// this system cannot (the action is skipped).
 	Compact func(ctx context.Context, path string) (int64, error)
-	// AfterChange is called once after any action succeeded (e.g. to clear caches).
-	AfterChange func()
+	// AfterChange is called once after any action succeeded (e.g. to clear
+	// caches), with the paths changed; "" stands for a command, whose
+	// changes can't be pinned to a path.
+	AfterChange func(paths []string)
 	// Checkpoint, if set, is called after each action that ran, so the plan
 	// can be saved while a long run is in progress: if it is interrupted,
 	// the saved plan knows which actions are done.
@@ -77,6 +79,7 @@ func NewExecutor(g *Guard, j *Journal) *Executor {
 // batch on a single failure. The plan's status is updated.
 func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress func(Action, Result)) Report {
 	rep := Report{PlanID: p.ID}
+	var changed []string
 	want := map[int]bool{}
 	for _, id := range selected {
 		want[id] = true
@@ -113,6 +116,9 @@ func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress 
 		if r.OK && r.Trash != nil {
 			rep.Trashed += r.Freed
 		}
+		if r.OK {
+			changed = append(changed, a.Path) // "" for a command
+		}
 		rep.Results = append(rep.Results, r)
 		if e.Journal != nil && !r.Skipped {
 			if err := e.Journal.Append(Entry{
@@ -148,7 +154,7 @@ func (e *Executor) Apply(ctx context.Context, p *Plan, selected []int, progress 
 	}
 	p.AppliedAt = time.Now()
 	if rep.OK > 0 && e.AfterChange != nil {
-		e.AfterChange()
+		e.AfterChange(changed)
 	}
 	return rep
 }

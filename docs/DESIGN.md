@@ -121,8 +121,32 @@ approval prompt into another window.
 - `scan` — fast parallel directory scan, largest directories as a tree with bars.
 - `top` — largest files. `types` — usage by file category/extension.
 - `stale` — big files untouched for N days.
-- Scan results are cached (`scan.cache_ttl`, `--fresh` to bypass), so repeat
-  queries and chat tool calls are instant on big drives.
+- Scan results are cached (`scan.cache_ttl`, counted from when the scan
+  finished; `--fresh` to bypass), so repeat queries and chat tool calls are
+  instant on big drives.
+- Reading is held back on disks that need it. With no `scan.workers`, a scan
+  of a spinning disk (`disk.SeekPenalty`) uses 2 readers at background I/O
+  priority (`ioprio`: Windows background mode, Linux best-effort level 7;
+  macOS has no cgo-free call). `--gentle` (or `scan.gentle`) uses 1 reader and
+  sleeps after each folder as long as reading it took, so the disk is busy at
+  most half the time; `--disk-use N` sets that share.
+- Scans keep a per-folder record (`scan.State`): each folder's own size, file
+  count, recent-write bytes and modification time (taken from the handle the
+  folder is read through, since NTFS updates the copy in the parent's listing
+  lazily), plus a read flag, and the running lists. Folders' results are
+  recorded under a shared lock that a save takes exclusively, so a save never
+  holds a folder half recorded. While a scan runs its state is saved every
+  30 s (longer if saving is slow), and when it is stopped: by Ctrl-C (a
+  `StoppedError`) or by `--time-limit`/`--max-files` (a partial result, never
+  cached or snapshotted). The next run with the same options continues from
+  it (`progress/`, kept 7 days). A complete scan leaves its state as a record
+  (`records/`, kept 30 days); `--refresh` takes from it every folder that had
+  no writes in the 30 days before the record and whose modification time is
+  unchanged, with the record's largest and stale files inside, and reads the
+  rest. Paths dscowboy's own plans changed (and undo restored) are logged in
+  `records/changes.jsonl` and always read; a change without a path (a
+  command) retires the records. A refresh misses changes deep inside such a
+  folder and the per-type totals of reused folders, and says so.
 - `grew` (and `scan --diff`, and the agent's `what_grew` tool) — every scan
   that actually runs saves a snapshot: the folder tree pruned to folders of
   1 MiB or more, at most 64 per parent and 12 levels deep, gzipped in the state
@@ -159,7 +183,19 @@ approval prompt into another window.
 ### Disk health
 - `health` — SMART via `smartctl --json` when installed; OS-native fallback
   (Windows Storage reliability counters, macOS `diskutil`, Linux sysfs) for basic status.
-  Serial numbers are never sent to cloud models.
+  Serial numbers are never sent to cloud models. Each disk is mapped to its
+  volumes (Windows `Get-Partition`, Linux `/proc/mounts`) and scored from 100
+  (`health.Rate`): pending/reallocated sectors, media errors, wear,
+  temperature, age, and its volumes' fullness and forecast, each with the
+  points it cost. Space costs at most 45 points (grade D, never F alone); a
+  drive reporting failure is capped at 10, a warning at 60.
+- `doctor` — the checkup plus a junk report, turned into prescriptions:
+  back up failing disks, `chkdsk /scan` (read-only) after media errors, and
+  for each volume under pressure (95% full, 90% with under 100 GB free, or
+  full within 30 days) its safe cleanups, the review-level ones, "Needs you"
+  items worth at least 1 GB, and its biggest growth from saved snapshots.
+  `doctor --plan` puts only the safe cleanups on pressured volumes into one
+  plan for the usual approval; everything else stays a command to run.
 
 ### AI
 - `ask "question"` — one-shot agent turn with tools.

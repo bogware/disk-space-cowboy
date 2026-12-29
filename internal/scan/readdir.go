@@ -24,8 +24,12 @@ type dirEntry struct {
 }
 
 // readDirGeneric lists dir with os.ReadDir. needDev asks for the device of
-// each folder.
-func readDirGeneric(dir string, needDev bool) ([]dirEntry, error) {
+// each folder. It also returns dir's own modification time.
+func readDirGeneric(dir string, needDev bool) ([]dirEntry, time.Time, error) {
+	var mod time.Time
+	if info, err := os.Lstat(dir); err == nil {
+		mod = info.ModTime()
+	}
 	ents, err := os.ReadDir(dir) // may return partial results with an error
 	out := make([]dirEntry, 0, len(ents))
 	for _, e := range ents {
@@ -35,8 +39,9 @@ func readDirGeneric(dir string, needDev bool) ([]dirEntry, error) {
 			de.skip = true
 		case e.IsDir():
 			de.dir = true
-			if needDev {
-				if info, err := e.Info(); err == nil {
+			if info, err := e.Info(); err == nil {
+				de.mod = info.ModTime() // lets a refresh tell the folder is unchanged
+				if needDev {
 					de.dev, de.devOK = deviceID(info)
 				}
 			}
@@ -53,5 +58,5 @@ func readDirGeneric(dir string, needDev bool) ([]dirEntry, error) {
 		}
 		out = append(out, de)
 	}
-	return out, err
+	return out, mod, err
 }

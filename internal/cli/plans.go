@@ -172,6 +172,7 @@ func newUndoCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			_ = app.ScanCache().Changed(entryPaths(restored))
 			_ = app.ScanCache().Clear()
 			if app.JSON {
 				errs := map[string]string{}
@@ -239,4 +240,13 @@ func newHistoryCmd(app *App) *cobra.Command {
 	}
 	cmd.Flags().IntVarP(&n, "count", "n", 50, "most recent entries to show")
 	return cmd
+}
+
+// entryPaths lists the paths of journal entries.
+func entryPaths(es []plan.Entry) []string {
+	var out []string
+	for _, e := range es {
+		out = append(out, e.Path)
+	}
+	return out
 }

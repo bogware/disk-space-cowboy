@@ -173,3 +173,16 @@ func TestIdleDays(t *testing.T) {
 		t.Error("negative idle_days accepted")
 	}
 }
+
+func TestScanGentle(t *testing.T) {
+	c := Default()
+	if c.Scan.Gentle {
+		t.Fatal("gentle by default")
+	}
+	if err := c.Set("scan.gentle", "true"); err != nil || !c.Scan.Gentle {
+		t.Fatalf("set: %v, gentle %v", err, c.Scan.Gentle)
+	}
+	if err := c.Set("scan.gentle", "maybe"); err == nil {
+		t.Fatal("bad value accepted")
+	}
+}

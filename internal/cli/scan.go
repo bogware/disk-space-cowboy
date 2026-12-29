@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -13,17 +15,28 @@ import (
 
 	"github.com/bogware/disk-space-cowboy/internal/scan"
 	"github.com/bogware/disk-space-cowboy/internal/ui"
+	"github.com/bogware/disk-space-cowboy/internal/volumes"
 )
 
 type scanFlags struct {
-	fresh   bool
-	exclude []string
-	allFS   bool
-	explain bool
+	fresh     bool
+	refresh   bool
+	exclude   []string
+	allFS     bool
+	explain   bool
+	gentle    bool
+	diskUse   int
+	timeLimit time.Duration
+	maxFiles  int64
 }
 
 func (f *scanFlags) register(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&f.fresh, "fresh", false, "ignore cached scan results")
+	cmd.Flags().BoolVar(&f.fresh, "fresh", false, "read everything: ignore cached results and the progress of a stopped scan")
+	cmd.Flags().BoolVar(&f.refresh, "refresh", false, "reread only what changed since the last complete scan: fast and light on the disk, may miss changes deep in old folders")
+	cmd.Flags().BoolVar(&f.gentle, "gentle", false, "go easy on the disk: one reader, background priority, disk busy at most half the time")
+	cmd.Flags().IntVar(&f.diskUse, "disk-use", 0, "keep the disk busy at most this percent of the time (one reader)")
+	cmd.Flags().DurationVar(&f.timeLimit, "time-limit", 0, "stop after this long with a partial result; run again to continue")
+	cmd.Flags().Int64Var(&f.maxFiles, "max-files", 0, "stop after reading this many files with a partial result; run again to continue")
 	cmd.Flags().StringSliceVar(&f.exclude, "exclude", nil, "glob patterns to skip (repeatable)")
 	cmd.Flags().BoolVar(&f.allFS, "all-filesystems", false, "cross into other mounted filesystems")
 	cmd.Flags().BoolVar(&f.explain, "explain", false, "ask the AI to explain the results (sends a summary to your provider)")
@@ -46,18 +59,58 @@ func expandPath(p string) (string, error) {
 
 // scanOptions builds the scan options for root from config and flags.
 func (app *App) scanOptions(root string, f *scanFlags) scan.Options {
-	return scan.Options{
+	o := scan.Options{
 		Root:          root,
 		Exclude:       append(append([]string(nil), app.Cfg.Scan.Exclude...), f.exclude...),
 		OneFileSystem: app.Cfg.OneFileSystem() && !f.allFS,
 		Workers:       app.Cfg.Scan.Workers,
+		TimeLimit:     f.timeLimit,
+		MaxFiles:      f.maxFiles,
 	}
+	if f.gentle || app.Cfg.Scan.Gentle {
+		o.Workers, o.LowPriority, o.DiskUse = 1, true, 0.5
+	}
+	if f.diskUse > 0 && f.diskUse < 100 {
+		o.Workers, o.LowPriority, o.DiskUse = 1, true, float64(f.diskUse)/100
+	}
+	return o
+}
+
+// expectedBytes guesses how much a scan of root will find, for showing a
+// percentage: the last scan's total, or the volume's used space.
+func (app *App) expectedBytes(root string, opts scan.Options) int64 {
+	if base, err := app.ScanCache().Snapshots.Baseline(opts, root, time.Now(), time.Now()); err == nil && base != nil && base.Tree != nil {
+		return base.Tree.Size
+	}
+	if vols, err := volumes.List(contextBackground()); err == nil {
+		for _, v := range vols {
+			if samePathCLI(filepath.Clean(v.Mountpoint+string(filepath.Separator)), root) || samePathCLI(v.Mountpoint, root) {
+				return v.Used
+			}
+		}
+	}
+	return 0
+}
+
+func samePathCLI(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func (app *App) runScan(ctx context.Context, root string, f *scanFlags, staleDays int, staleMin int64) (*scan.Result, bool, error) {
 	root, err := expandPath(root)
 	if err != nil {
 		return nil, false, err
+	}
+	switch {
+	case f.diskUse < 0 || f.diskUse > 100:
+		return nil, false, &ExitError{Code: ExitUsage, Err: errors.New("--disk-use takes a percentage from 1 to 100")}
+	case f.timeLimit < 0 || f.maxFiles < 0:
+		return nil, false, &ExitError{Code: ExitUsage, Err: errors.New("--time-limit and --max-files must be positive")}
+	case f.fresh && f.refresh:
+		return nil, false, &ExitError{Code: ExitUsage, Err: errors.New("--fresh and --refresh cannot be combined")}
 	}
 	prog := &scan.Progress{}
 	opts := app.scanOptions(root, f)
@@ -68,18 +121,43 @@ func (app *App) runScan(ctx context.Context, root string, f *scanFlags, staleDay
 		opts.StaleAfter = time.Duration(app.Cfg.StaleDays) * 24 * time.Hour
 	}
 	opts.StaleMinSize = staleMin
+	prog.Expected.Store(app.expectedBytes(root, opts))
 	sp := app.startSpinner(func() string {
-		return fmt.Sprintf("Scanning %s  %s files  %s", ui.Truncate(root, 40), ui.Count(prog.Files.Load()), ui.Bytes(prog.Bytes.Load()))
+		verb := "Scanning"
+		if prog.Resumed.Load() {
+			verb = "Continuing scan of"
+		}
+		line := fmt.Sprintf("%s %s  %s files  %s", verb, ui.Truncate(root, 40), ui.Count(prog.Files.Load()), ui.Bytes(prog.Bytes.Load()))
+		if exp := prog.Expected.Load(); exp > 0 {
+			line += fmt.Sprintf("  ~%d%%", min(99, prog.Bytes.Load()*100/exp))
+		}
+		if n := prog.Reused.Load(); n > 0 {
+			line += fmt.Sprintf("  (%s folders unchanged)", ui.Count(n))
+		}
+		return line
 	})
-	res, cached, err := scan.RunCached(ctx, app.ScanCache(), opts, f.fresh)
+	res, cached, err := scan.RunWith(ctx, app.ScanCache(), opts, scan.How{Fresh: f.fresh, Refresh: f.refresh})
 	sp.Stop()
+	var stopped *scan.StoppedError
+	if errors.As(err, &stopped) {
+		msg := "Scan stopped."
+		if stopped.Saved {
+			msg = fmt.Sprintf("Scan stopped after %s files; progress saved. Run the same command again to continue, or add --fresh to start over.",
+				ui.Count(stopped.Files))
+		}
+		fmt.Fprintln(app.Err, msg)
+		return nil, false, &ExitError{Code: 130}
+	}
 	return res, cached, err
 }
 
 func (app *App) scanFooter(res *scan.Result, cached bool) {
 	src := fmt.Sprintf("scanned in %s", res.Duration.Round(time.Millisecond))
+	if res.Sessions > 1 {
+		src = fmt.Sprintf("scanned in %s over %d runs", res.Duration.Round(time.Second), res.Sessions)
+	}
 	if cached {
-		src = fmt.Sprintf("cached from %s ago; --fresh to rescan", time.Since(res.ScannedAt).Round(time.Second))
+		src = fmt.Sprintf("cached from %s ago; --fresh to rescan", time.Since(res.Finished()).Round(time.Second))
 	}
 	fmt.Fprintf(app.Out, "\n%s in %s files, %s folders %s\n", ui.Paint(ui.S.Size, ui.Bytes(res.TotalSize)),
 		ui.Count(res.Files), ui.Count(res.Dirs), ui.Paint(ui.S.Muted, "("+src+")"))
@@ -93,6 +171,28 @@ func (app *App) scanFooter(res *scan.Result, cached bool) {
 	if len(res.Skipped) > 0 {
 		fmt.Fprintln(app.Out, ui.Paint(ui.S.Muted, fmt.Sprintf("%d other filesystem(s) skipped; use --all-filesystems to include them.", len(res.Skipped))))
 	}
+	for _, n := range scanNotes(res) {
+		fmt.Fprintln(app.Out, n)
+	}
+}
+
+// scanNotes explains how a scan was made when that changes what its
+// numbers mean: partial, refreshed, or read gently.
+func scanNotes(res *scan.Result) []string {
+	var out []string
+	if res.Partial {
+		out = append(out, ui.Paint(ui.S.Warn, fmt.Sprintf("Partial: stopped at the limit with %s folder(s) not read yet, counted as empty. "+
+			"Run the same command again to continue.", ui.Count(res.Pending))))
+	}
+	if !res.RefreshedFrom.IsZero() {
+		out = append(out, ui.Paint(ui.S.Muted, fmt.Sprintf("Refreshed: %s folder(s) unchanged since the scan of %s were not read again; "+
+			"changes deep inside old folders, and their file types, may be missing (--fresh reads everything).",
+			ui.Count(res.ReusedDirs), res.RefreshedFrom.Local().Format("Jan 2 15:04"))))
+	}
+	if res.Gentle != "" {
+		out = append(out, ui.Paint(ui.S.Muted, "Read gently ("+res.Gentle+")."))
+	}
+	return out
 }
 
 func newScanCmd(app *App) *cobra.Command {
@@ -216,7 +316,7 @@ func pruneTree(res *scan.Result, depth, top int) *scan.Result {
 }
 
 func pruneNode(n *scan.DirNode, depth, top int) *scan.DirNode {
-	cp := &scan.DirNode{Name: n.Name, Size: n.Size, Files: n.Files, Dirs: n.Dirs}
+	cp := &scan.DirNode{Name: n.Name, Size: n.Size, Files: n.Files, Dirs: n.Dirs, Recent: n.Recent}
 	if depth <= 0 {
 		return cp
 	}

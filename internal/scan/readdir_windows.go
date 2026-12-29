@@ -49,44 +49,49 @@ var errListUnsupported = errors.New("folder listing with file IDs is not support
 
 // readDir lists dir with the file ID of every entry, so hard links can be
 // counted once, falling back to os.ReadDir where the file system can't
-// (some network shares).
-func readDir(dir string, needDev bool) ([]dirEntry, error) {
-	out, err := readDirIDs(dir)
+// (some network shares). It also returns dir's own modification time.
+func readDir(dir string, needDev bool) ([]dirEntry, time.Time, error) {
+	out, mod, err := readDirIDs(dir)
 	if errors.Is(err, errListUnsupported) {
 		return readDirGeneric(dir, needDev)
 	}
-	return out, err
+	return out, mod, err
 }
 
-func readDirIDs(dir string) ([]dirEntry, error) {
+func readDirIDs(dir string) (out []dirEntry, mod time.Time, err error) {
 	name, err := windows.UTF16PtrFromString(longPath(dir))
 	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: dir, Err: err}
+		return nil, mod, &fs.PathError{Op: "open", Path: dir, Err: err}
 	}
 	h, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: dir, Err: err}
+		return nil, mod, &fs.PathError{Op: "open", Path: dir, Err: err}
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
+	// The folder's own time, from the handle already open: a parent's
+	// listing holds a copy that NTFS updates lazily.
+	var fi windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(h, &fi) == nil {
+		mod = time.Unix(0, fi.LastWriteTime.Nanoseconds())
+	}
 
 	// The buffer must be 8-byte aligned, or Windows fails the call with
 	// ERROR_NOACCESS; a []byte (which may live on the stack) isn't always.
 	buf := make([]uint64, 8<<10)
 	base := unsafe.Pointer(&buf[0])
-	var out []dirEntry
 	for first := true; ; first = false {
 		err := windows.GetFileInformationByHandleEx(h, windows.FileIdBothDirectoryInfo, (*byte)(base), uint32(len(buf)*8))
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			return out, nil
+			return out, mod, nil
 		}
 		if err != nil {
 			if first && (errors.Is(err, windows.ERROR_INVALID_PARAMETER) ||
 				errors.Is(err, windows.ERROR_INVALID_FUNCTION) || errors.Is(err, windows.ERROR_NOT_SUPPORTED)) {
-				return nil, errListUnsupported
+				return nil, mod, errListUnsupported
 			}
-			return out, &fs.PathError{Op: "readdir", Path: dir, Err: err}
+			return out, mod, &fs.PathError{Op: "readdir", Path: dir, Err: err}
 		}
 		for off := 0; ; {
 			e := (*fileIDBothDirInfo)(unsafe.Add(base, off))
@@ -115,6 +120,7 @@ func toEntry(e *fileIDBothDirInfo) (dirEntry, bool) {
 		de.skip = true
 	case a&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
 		de.dir = true
+		de.mod = time.Unix(0, (e.LastWriteTime-116444736000000000)*100)
 	case a&windows.FILE_ATTRIBUTE_DEVICE != 0:
 		de.skip = true
 	default:

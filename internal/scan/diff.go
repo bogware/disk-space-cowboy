@@ -149,7 +149,9 @@ func hotspots(a, b *SnapNode, path string, min int64, invert bool) []Change {
 		if invert {
 			c.Before, c.After = b.Size, a.Size
 		}
-		c.Rest = covered > 0
+		// Rest also when no single child explains it: the change is spread
+		// over many small ones (a tree's net change can even go the other way).
+		c.Rest = covered > 0 || rest != abs(b.Size-a.Size)
 		out = append(out, c)
 	}
 	return out
@@ -201,4 +203,11 @@ func recentPair(n *DirNode, window, depth int) (cur, base *SnapNode) {
 	cur.Trunc = len(kids) < len(n.Children)
 	base.Trunc = cur.Trunc
 	return cur, base
+}
+
+func abs(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

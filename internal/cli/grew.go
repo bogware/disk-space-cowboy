@@ -55,6 +55,14 @@ usage changed in its history, and where the files written in the last week
 			if err != nil {
 				return err
 			}
+			if res.Partial {
+				// Folders not read yet would show up as everything shrinking.
+				fmt.Fprintln(app.Out, "The scan stopped before it finished, so there is nothing to compare yet.")
+				for _, n := range scanNotes(res) {
+					fmt.Fprintln(app.Out, n)
+				}
+				return nil
+			}
 			d, wanted, err := app.growth(res, &f, age, min, n)
 			if err != nil {
 				return err
@@ -248,9 +256,9 @@ func renderDiff(app *App, d *scan.Diff, n int, note string) {
 			case c.Gone:
 				tag = "gone"
 			case c.Rest:
-				detail = "  (files and small folders directly inside)"
+				detail = fmt.Sprintf("  (files and small folders directly inside; folder %s → %s)", ui.Bytes(c.Before), ui.Bytes(c.After))
 			case c.WasSmall:
-				detail = fmt.Sprintf("  under %s → %s", ui.Bytes(scan.SnapshotMinSize), ui.Bytes(c.After))
+				detail = fmt.Sprintf("  now %s (new, or under %s before)", ui.Bytes(c.After), ui.Bytes(scan.SnapshotMinSize))
 			case c.NowSmall:
 				detail = fmt.Sprintf("  %s → under %s", ui.Bytes(c.Before), ui.Bytes(scan.SnapshotMinSize))
 			default:

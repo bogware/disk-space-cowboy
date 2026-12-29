@@ -92,7 +92,9 @@ dscowboy stale ~ --days 365                    # big files untouched for a year
 dscowboy dupes ~/Pictures --plan --keep oldest # trash duplicate copies
 dscowboy junk --root ~/code                    # node_modules, target/, .venv ...
 dscowboy clean dev-artifacts --root ~/code --safe-only
-dscowboy health                                # SMART status and wear
+dscowboy health                                # a 0-100 score per disk, with reasons
+dscowboy doctor                                # what to fix first; --plan for the safe part
+dscowboy scan ~ --refresh                      # reread only what changed since the last scan
 dscowboy chat                                  # talk it over with Doc Bytewell
 ```
 
@@ -109,7 +111,8 @@ Run `dscowboy <command> --help` for every option.
 | 🏗️ | **Build output** | With `--root`: `node_modules`, `target/`, `.venv`, `bin/` and `obj/`, Terraform providers and more in your project folders, each with how long its project has been idle. A recent `scan` is reused instead of walking the disk again. |
 | 👯 | **Duplicates** | `dupes` matches by size, then a partial hash, then a full SHA-256, so files are only called duplicates when every byte matches. Hard links aren't counted twice, hashes are remembered between runs, and spinning disks are read one file at a time. |
 | 🐳 | **WSL and Docker disks** (Windows) | `vdisks` finds the `.vhdx` images that grow but never shrink. From an Administrator terminal, `vdisks compact` shrinks them after you approve. |
-| 🩺 | **Failing disks** | `health` reads SMART data through `smartctl` when it's installed, and falls back to what the OS reports (Windows Storage, `diskutil`, sysfs). |
+| 🩺 | **Failing disks** | `health` scores each disk from 0 to 100 with the reasons: SMART data through `smartctl` when it's installed, else what the OS reports (Windows Storage, `diskutil`, sysfs), plus how full its volumes are and how fast they're filling. `doctor` turns that into fixes, most urgent first. |
+| 🐢 | **Big, slow drives** | Scans of spinning disks read with 2 readers at background I/O priority, so they don't monopolize the disk; `--gentle` and `--disk-use` hold back further. A stopped scan (Ctrl-C, `--time-limit`) continues where it left off, and `--refresh` rereads only folders that changed since the last complete scan. |
 
 Sizes are what files really occupy on disk: sparse and compressed files count their
 actual allocation, and hard links count once.
@@ -224,7 +227,7 @@ long commands print a progress line every 30 seconds.
 | | Command | What it does |
 |---|---|---|
 | **Find** | `volumes` | Volumes, usage and a fill-up forecast (built from history over time). |
-| | `scan [path]` | Folder tree by size (`--depth`, `--top`, `--diff`). |
+| | `scan [path]` | Folder tree by size (`--depth`, `--top`, `--diff`). Every scan command takes `--refresh`, `--gentle`, `--disk-use`, `--time-limit` and `--max-files`. |
 | | `grew [path]` | What grew or shrank since an earlier scan (`--since 7d`, `--min`); with none yet, recent writes and the volume's history. |
 | | `top [path]` | Largest files (`-n`, `--min-size`, `--since 7d`). |
 | | `types [path]` | Usage by category and extension. |
@@ -232,7 +235,8 @@ long commands print a progress line every 30 seconds.
 | | `junk [detector\|category...]` | Reclaimable junk (`--root`, `--under`, `--fresh`, `--list`, `--idle-days`). |
 | | `dupes [path...]` | Duplicate files (`--min-size`, `--keep`, `--plan`, `--fresh`). |
 | | `vdisks [compact]` | WSL and Docker Desktop virtual disks, and compacting them (Windows). |
-| | `health` | SMART status, temperature, wear and errors. |
+| | `health` | A score (A–F) per disk from SMART status, errors, wear, temperature, age and space. |
+| | `doctor` | Checkup plus prescriptions, most urgent first (`--plan`, `--root`, `--dry-run`). |
 | **Fix** | `clean [detector\|category...]` | Plan, approve and run a cleanup (`--all`, `--safe-only`, `--under`, `--trash`, `--dry-run`, `--idle-days`). |
 | | `trash <path...>` | Move files to the OS trash after approval (`--permanent`). |
 | | `plan list\|show\|apply\|rm` | Manage saved plans. |
@@ -329,6 +333,7 @@ scan:
   exclude: [".git"]       # base names or full-path globs
   one_file_system: true   # don't cross into other mounts
   cache_ttl: 15m          # reuse scan results for this long
+  gentle: false           # true: every scan as if run with --gentle
 protected_paths:
   - ~/Archive
 protect:                  # built-in sets; both default to true

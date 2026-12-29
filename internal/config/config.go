@@ -49,6 +49,8 @@ type ScanConfig struct {
 	OneFileSystem *bool    `yaml:"one_file_system,omitempty" json:"one_file_system,omitempty"`
 	CacheTTL      string   `yaml:"cache_ttl,omitempty" json:"cache_ttl,omitempty"`
 	Workers       int      `yaml:"workers,omitempty" json:"workers,omitempty"`
+	// Gentle makes every scan go easy on the disk (as --gentle does).
+	Gentle bool `yaml:"gentle,omitempty" json:"gentle,omitempty"`
 }
 
 // Config is the on-disk configuration.
@@ -250,6 +252,12 @@ func (c *Config) Set(key, value string) error {
 		c.StaleDays = n
 	case len(parts) == 2 && parts[0] == "scan" && parts[1] == "cache_ttl":
 		c.Scan.CacheTTL = value
+	case len(parts) == 2 && parts[0] == "scan" && parts[1] == "gentle":
+		b, err := parseBool(value)
+		if err != nil {
+			return err
+		}
+		c.Scan.Gentle = b
 	case len(parts) == 2 && parts[0] == "scan" && parts[1] == "one_file_system":
 		b := value == "true" || value == "1" || value == "yes"
 		c.Scan.OneFileSystem = &b
@@ -314,7 +322,7 @@ func (c *Config) Set(key, value string) error {
 
 // Keys lists keys accepted by Set, for help text.
 func Keys() []string {
-	k := []string{"persona", "default_provider", "stale_days", "scan.cache_ttl", "scan.one_file_system"}
+	k := []string{"persona", "default_provider", "stale_days", "scan.cache_ttl", "scan.one_file_system", "scan.gentle"}
 	for _, id := range ProtectSetIDs() {
 		k = append(k, "protect."+id)
 	}

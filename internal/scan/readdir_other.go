@@ -2,4 +2,8 @@
 
 package scan
 
-func readDir(dir string, needDev bool) ([]dirEntry, error) { return readDirGeneric(dir, needDev) }
+import "time"
+
+func readDir(dir string, needDev bool) ([]dirEntry, time.Time, error) {
+	return readDirGeneric(dir, needDev)
+}
