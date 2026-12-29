@@ -334,6 +334,44 @@ func (c *Cache) saveState(path string, st *State, prune bool) error {
 	return nil
 }
 
+// Records returns the complete records of recent scans, newest first,
+// leaving out any whose root lies inside another's: together they cover
+// every folder dscowboy has seen in the last 30 days, without overlap.
+func (c *Cache) Records() []*State {
+	if c == nil || c.Dir == "" {
+		return nil
+	}
+	dir := filepath.Join(c.Dir, "scans", recordsDir)
+	ents, _ := os.ReadDir(dir)
+	var all []*State
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".state.gz") {
+			continue
+		}
+		if info, err := e.Info(); err != nil || time.Since(info.ModTime()) > recordMaxAge {
+			continue
+		}
+		if st := loadState(filepath.Join(dir, e.Name())); st != nil && st.Complete() {
+			all = append(all, st)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].SavedAt.After(all[j].SavedAt) })
+	var out []*State
+	for i, st := range all {
+		inside := false
+		for j, o := range all {
+			if i != j && within(o.Root, st.Root) && (!samePath(o.Root, st.Root) || j < i) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
 // pruneRecords deletes records too old to refresh from.
 func (c *Cache) pruneRecords() {
 	dir := filepath.Join(c.Dir, "scans", recordsDir)

@@ -81,8 +81,10 @@ type Context struct {
 	Getenv func(string) string
 	// VDisks lists WSL and Docker Desktop virtual disks (Windows); nil finds none.
 	VDisks func(ctx context.Context) ([]vdisk.Disk, error)
-	// SavedScan and Progress come from Options.
+	// SavedScan, Records and Progress come from Options.
 	SavedScan func(root string) *scan.Result
+	Records   func() []*scan.State
+	Scratch   []ScratchRule
 	Progress  *Progress
 	// TempDir is the user's temp folder (os.TempDir() when empty).
 	TempDir string
@@ -113,6 +115,11 @@ type Options struct {
 	// SavedScan, when set, returns a recent saved scan covering a root, so
 	// build artifacts can be found without walking the disk again.
 	SavedScan func(root string) *scan.Result
+	// Records, when set, returns the per-folder records of recent complete
+	// scans, searched for caches outside their usual places.
+	Records func() []*scan.State
+	// Scratch lists the declared scratch folders.
+	Scratch []ScratchRule
 	// Progress, when set, counts the folders searched for build artifacts.
 	Progress *Progress
 	// Idle sets, per protection set ID, how long its items must sit
@@ -190,6 +197,8 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	}
 	c.Roots = opts.Roots
 	c.SavedScan = opts.SavedScan
+	c.Records = opts.Records
+	c.Scratch = opts.Scratch
 	c.Progress = opts.Progress
 	c.Idle = opts.Idle
 	var dets []Detector
@@ -245,6 +254,7 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 		return nil, err
 	}
 	rep.Notes = c.notes
+	rep.Findings = dropStrayOverlaps(rep.Findings)
 	if len(opts.Under) > 0 {
 		rep.Findings = Under(rep.Findings, opts.Under)
 		rep.Protected = Under(rep.Protected, opts.Under)
@@ -268,6 +278,26 @@ func Run(ctx context.Context, opts Options, c *Context) (*Report, error) {
 	}
 	rep.Duration = time.Since(start)
 	return rep, nil
+}
+
+// dropStrayOverlaps leaves a cache to the detector that knows its usual
+// place (or the build output it holds to dev-artifacts) when stray-caches
+// found it too.
+func dropStrayOverlaps(fs []Finding) []Finding {
+	var others []Finding
+	for _, f := range fs {
+		if f.Detector != "stray-caches" && f.Path != "" {
+			others = append(others, f)
+		}
+	}
+	out := fs[:0]
+	for _, f := range fs {
+		if f.Detector == "stray-caches" && nestedIn(f.Path, others) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // guarded applies g to f. It reports true when f is protected as a whole;

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 )
 
@@ -224,4 +225,75 @@ func (e *StoppedError) Error() string {
 		return fmt.Sprintf("scan stopped after %d files; progress saved", e.Files)
 	}
 	return "scan stopped"
+}
+
+// Folder is one folder of a saved state, as Folders visits it.
+type Folder struct {
+	Path string
+	// Size is everything inside, subfolders included, at the time of the scan.
+	Size int64
+	// Kids names its subfolders.
+	Kids []string
+}
+
+// Folders visits every folder of the saved tree, each after the folders
+// inside it, without building the tree: a record of millions of folders is
+// walked in a few seconds and little memory. fn returns false to stop.
+func (s *State) Folders(fn func(Folder) bool) error {
+	d := decoder{buf: s.tree}
+	_, _, err := d.walk(0, s.Root, true, fn)
+	if errors.Is(err, errStopWalk) {
+		return nil
+	}
+	return err
+}
+
+var errStopWalk = errors.New("stop")
+
+// walk decodes one node at path p and its subtree, returning its name and
+// total size. The root's name is its path.
+func (d *decoder) walk(depth int, p string, root bool, fn func(Folder) bool) (string, int64, error) {
+	if depth > 4096 {
+		return "", 0, errCorrupt
+	}
+	l, err := d.uvarint()
+	if err != nil || l > uint64(len(d.buf)-d.off) {
+		return "", 0, errCorrupt
+	}
+	name := string(d.buf[d.off : d.off+int(l)])
+	d.off += int(l)
+	if !root {
+		p = filepath.Join(p, name)
+	}
+	var vals [6]int64
+	for i := range vals {
+		if vals[i], err = d.varint(); err != nil {
+			return "", 0, err
+		}
+	}
+	if d.off >= len(d.buf) {
+		return "", 0, errCorrupt
+	}
+	d.off++ // flags
+	k, err := d.uvarint()
+	if err != nil || k > uint64(len(d.buf)-d.off) {
+		return "", 0, errCorrupt
+	}
+	size := vals[0]
+	var kids []string
+	if k > 0 {
+		kids = make([]string, 0, k)
+	}
+	for range k {
+		kn, ks, err := d.walk(depth+1, p, false, fn)
+		if err != nil {
+			return "", 0, err
+		}
+		kids = append(kids, kn)
+		size += ks
+	}
+	if !fn(Folder{Path: p, Size: size, Kids: kids}) {
+		return "", 0, errStopWalk
+	}
+	return name, size, nil
 }

@@ -167,10 +167,28 @@ approval prompt into another window.
   (`node_modules`, Rust `target/`, `__pycache__`, …), Docker, Xcode, OS-specific
   caches and logs. Each finding has a safety tier: **safe** (regenerable) or
   **review** (look before you leap).
+- `stray-caches` finds caches outside the places the other detectors know,
+  from the folder names in saved scan records (`scan.State.Folders` walks a
+  record without building its tree: 2.4M folders in about a second): a
+  Hugging Face hub holds `models--*` folders with `blobs`, an Ollama store
+  `blobs` and `manifests/registry.ollama.ai`, a uv cache `archive-v*` and
+  `wheels-v*` with `CACHEDIR.TAG`, and so on. Each match is confirmed on disk
+  and measured now; one another detector reports is left to it.
+- `scratch-folders` clears the entries of folders declared in `scratch:` once
+  untouched for their idle days, each entry whole (`plan.Clear` with depth 1,
+  so ages are checked again when the plan runs). Drives, folders that hold
+  the home folder, and protected folders can't be declared.
 - `clean` — turn findings into a plan → approve → execute.
 - `dupes` — duplicate finder: size bucket → partial hash (head+tail) → full
   SHA-256; hard links are not duplicates. `--plan` proposes trashing all but
   one copy per group, keeping per `--keep oldest|newest|shortest|path:<dir>`.
+  `--link` instead plans `link` actions: each copy on the survivor's volume
+  becomes a hard link to it. Groups with a copy changed in `--idle-days` (30)
+  are left out, since a file still being written must not share its bytes.
+  The executor checks both fingerprints, compares the two files byte for byte
+  (the duplicate's own bytes are gone afterwards), links beside the copy and
+  renames over it, so the path always holds a whole file. Not undoable, and
+  the approval screen says the names then share every change.
 - `trash <paths…>` — generic HITL removal.
 - `vdisks` (Windows) — finds WSL distributions (from the `Lxss` registry key)
   and Docker Desktop disks, measures what running distributions use with `df`

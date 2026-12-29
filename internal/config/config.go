@@ -66,6 +66,27 @@ type Config struct {
 	// untouched before a cleanup that includes the set offers them.
 	IdleDays  map[string]int `yaml:"idle_days,omitempty" json:"idle_days,omitempty"`
 	StaleDays int            `yaml:"stale_days,omitempty" json:"stale_days,omitempty"`
+	// Scratch lists folders of rolling work (runs, renders, experiments)
+	// whose entries are offered once untouched for their idle days.
+	Scratch []ScratchRule `yaml:"scratch,omitempty" json:"scratch,omitempty"`
+}
+
+// ScratchRule declares a scratch folder: each entry directly inside it is
+// offered, whole, once nothing in it has changed for IdleDays.
+type ScratchRule struct {
+	Path     string `yaml:"path" json:"path"`
+	IdleDays int    `yaml:"idle_days,omitempty" json:"idle_days,omitempty"`
+}
+
+// DefaultScratchIdleDays is a scratch rule's idle period when it sets none.
+const DefaultScratchIdleDays = 14
+
+// Idle returns the rule's idle period in days.
+func (r ScratchRule) Idle() int {
+	if r.IdleDays > 0 {
+		return r.IdleDays
+	}
+	return DefaultScratchIdleDays
 }
 
 // DefaultModels are the balanced-tier models used when none is configured.

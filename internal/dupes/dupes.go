@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -441,6 +442,56 @@ func (k KeepRule) Keeper(g Group) int {
 func within(p, dir string) bool {
 	rel, err := filepath.Rel(dir, p)
 	return err == nil && !strings.HasPrefix(rel, "..")
+}
+
+// LinkSkips counts copies AddLinksToPlan left out, by reason.
+type LinkSkips struct {
+	// Recent copies changed within the idle period: a file still being
+	// written must not share its bytes.
+	Recent int `json:"recent,omitempty"`
+	// Elsewhere copies are on another volume than the copy kept.
+	Elsewhere int `json:"elsewhere,omitempty"`
+}
+
+// AddLinksToPlan adds, for each group, actions replacing the copies on the
+// kept copy's volume with hard links to it. Groups with a copy changed in
+// the last idle period are left out.
+func AddLinksToPlan(p *plan.Plan, g *plan.Guard, groups []Group, keep KeepRule, idle time.Duration) (LinkSkips, []error) {
+	var skips LinkSkips
+	var errs []error
+	cutoff := time.Now().Add(-idle)
+	for gi, grp := range groups {
+		if slices.ContainsFunc(grp.Files, func(f File) bool { return f.ModTime.After(cutoff) }) {
+			skips.Recent += len(grp.Files) - 1
+			continue
+		}
+		k := keep.Keeper(grp)
+		kinfo, err := os.Lstat(grp.Files[k].Path)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		kid, ok := fileID(grp.Files[k].Path, kinfo)
+		for i, f := range grp.Files {
+			if i == k {
+				continue
+			}
+			info, err := os.Lstat(f.Path)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if id, ok2 := fileID(f.Path, info); !ok || !ok2 || id[0] != kid[0] {
+				skips.Elsewhere++
+				continue
+			}
+			reason := fmt.Sprintf("becomes a link to %s (same bytes)", grp.Files[k].Path)
+			if _, err := p.AddLink(g, f.Path, grp.Files[k].Path, reason, fmt.Sprintf("duplicate-group-%d", gi+1)); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return skips, errs
 }
 
 // AddToPlan adds trash actions for every copy except the keeper in each group.

@@ -342,7 +342,7 @@ func (a *Agent) tools() []tool {
 					}
 					roots = append(roots, p)
 				}
-				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots, Guard: a.Deps.Guard, Idle: a.Deps.Idle}, nil)
+				rep, err := junk.Run(ctx, junk.Options{Only: args.Detectors, Roots: roots, Guard: a.Deps.Guard, Idle: a.Deps.Idle, Records: a.Deps.ScanCache.Records, Scratch: a.Deps.Scratch}, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -421,8 +421,11 @@ func (a *Agent) tools() []tool {
 			},
 		},
 		{
-			spec: llm.ToolSpec{Name: "disk_health", Description: "Check physical disk health (SMART status, temperature, wear, errors).", Schema: obj(map[string]any{})},
+			spec: llm.ToolSpec{Name: "disk_health", Description: "Check physical disk health and rate each disk 0-100 (A-F) with the reasons it lost points: SMART status, reallocated and pending sectors, read errors, wear, temperature, age, and how full and how fast filling its volumes are. Space alone costs at most 45 points.", Schema: obj(map[string]any{})},
 			run: func(ctx context.Context, _ *Agent, _ json.RawMessage) (any, error) {
+				if a.Deps.Checkup != nil {
+					return a.Deps.Checkup(ctx)
+				}
 				rep, err := health.Check(ctx)
 				if rep == nil {
 					return nil, err
@@ -431,6 +434,15 @@ func (a *Agent) tools() []tool {
 					rep.Disks[i].Serial = "" // never sent to a model
 				}
 				return rep, nil
+			},
+		},
+		{
+			spec: llm.ToolSpec{Name: "doctor", Description: "Examine every disk (health scores, volumes, forecasts, junk) and return prescriptions, most urgent first: severity, title, why, the command to run (admin when it needs an Administrator terminal), and in_plan for safe cleanups on volumes that need space. Use it when asked what to fix, what's wrong, or where to start; build any cleanup with find_junk and propose_plan.", Schema: obj(map[string]any{})},
+			run: func(ctx context.Context, _ *Agent, _ json.RawMessage) (any, error) {
+				if a.Deps.Doctor == nil {
+					return nil, errors.New("doctor is not available here")
+				}
+				return a.Deps.Doctor(ctx)
 			},
 		},
 		{

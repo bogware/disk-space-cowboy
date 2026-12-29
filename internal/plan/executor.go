@@ -184,6 +184,21 @@ func (e *Executor) applyOne(ctx context.Context, a Action) Result {
 		}
 		r.OK = true
 		r.Freed = a.Size
+	case KindLink:
+		if err := e.validatePath(a); err != nil {
+			r.Skipped = true
+			r.Error = err.Error()
+			return r
+		}
+		if err := linkOver(ctx, a); err != nil {
+			if errors.Is(err, ErrChanged) {
+				r.Skipped = true
+			}
+			r.Error = err.Error()
+			return r
+		}
+		r.OK = true
+		r.Freed = a.Size
 	case KindClear:
 		if err := e.validatePath(a); err != nil {
 			r.Skipped = true

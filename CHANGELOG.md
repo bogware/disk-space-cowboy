@@ -6,6 +6,20 @@ All notable changes are documented here. This project follows
 ## [Unreleased]
 
 ### Added
+- Caches moved out of their usual places are found: Hugging Face, Ollama,
+  pip, uv, npm and PyTorch caches under `HF_HOME`, `cache_dir=`,
+  `OLLAMA_MODELS` and the like, from the folder names saved scans recorded
+  (`stray-caches`). On one 6 TB drive that found 130 GB in six caches
+  nothing reported before.
+- `dscowboy scratch add <folder>` declares a folder of rolling work (test
+  runs, renders, experiments); entries untouched for its idle days (14 unless
+  set) are offered by `junk` and `clean scratch-folders`, each whole.
+- `dupes --link` keeps every copy and still saves the space: copies on the
+  same drive become hard links to one file. Groups with a copy changed in the
+  last 30 days (`--idle-days`) are left out, and each pair is compared byte
+  for byte just before linking.
+- Doc can rate the disks and ask the doctor: `disk_health` returns scores,
+  grades and reasons, and a new `doctor` tool returns the prescriptions.
 - `doctor` examines every disk and prescribes fixes, most urgent first:
   back up a failing disk, free space on volumes that are nearly full or
   filling fast, review what grew. `doctor --plan` puts the safe cleanups on

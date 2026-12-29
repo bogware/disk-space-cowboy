@@ -32,6 +32,13 @@ type Deps struct {
 	// Idle is how long each protection set's items must sit untouched
 	// before junk offers them (only matters for sets switched off).
 	Idle map[string]time.Duration
+	// Checkup rates each disk (score, grade, reasons) with its volumes, and
+	// Doctor adds prescriptions; both without serial numbers. Either may be
+	// nil, in tests.
+	// Scratch lists the declared scratch folders.
+	Scratch []junk.ScratchRule
+	Checkup func(ctx context.Context) (any, error)
+	Doctor  func(ctx context.Context) (any, error)
 }
 
 // Approver asks the human to approve a plan and returns approved action IDs.
@@ -310,6 +317,9 @@ How you work:
 - Investigate with tools before answering. Never guess sizes or invent paths; only cite what tools returned.
 - Start broad (list_volumes, find_junk), then drill in (scan_directory, largest_files, find_duplicates, stale_files).
 - When space is disappearing or the user asks what changed, use what_grew.
+- When asked what to fix, how the disks are doing, or where to start, use doctor: it rates each disk
+  (disk_health has the scores alone) and lists prescriptions, most urgent first. A failing disk comes
+  before any cleanup.
 - Rank advice by space reclaimed per minute of the user's effort. Lead with the biggest safe wins.
 - Separate clearly: safe/regenerable (caches, temp, build output) vs needs-review (user files, downloads, duplicates).
 - For findings marked advice-only, tell the user the exact command to run themselves (often needs admin/root).

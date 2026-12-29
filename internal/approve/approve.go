@@ -110,7 +110,7 @@ func Render(w io.Writer, p *plan.Plan) {
 		Headers:    []string{"#", "ACTION", "SIZE", "ITEM", "WHY"},
 		RightAlign: map[int]bool{0: true, 2: true},
 	}
-	irreversible, trashed := 0, 0
+	irreversible, trashed, linked := 0, 0, 0
 	type full struct {
 		id   int
 		text string
@@ -122,6 +122,9 @@ func Render(w io.Writer, p *plan.Plan) {
 		case plan.KindTrash:
 			kind = ui.Paint(ui.S.Good, "trash")
 			trashed++
+		case plan.KindLink:
+			kind = ui.Paint(ui.S.Warn, "link")
+			linked++
 		default:
 			kind = ui.Paint(ui.S.Bad, kind+"!")
 			irreversible++
@@ -152,6 +155,9 @@ func Render(w io.Writer, p *plan.Plan) {
 	fmt.Fprintf(w, "\nTotal: %s across %d action(s).", ui.Paint(ui.S.Size, ui.Bytes(p.TotalSize())), len(p.Actions))
 	if irreversible > 0 {
 		fmt.Fprintf(w, " %s", ui.Paint(ui.S.Bad, fmt.Sprintf("%d action(s) marked ! cannot be undone.", irreversible)))
+	}
+	if linked > 0 {
+		fmt.Fprintf(w, " %s", ui.Paint(ui.S.Warn, fmt.Sprintf("%d duplicate(s) become hard links: each pair is then one file under two names, so a change to either shows in both. Both copies are compared byte for byte first.", linked)))
 	}
 	if trashed > 0 {
 		fmt.Fprintf(w, " Trashed items can be restored with `dscowboy undo` or from the %s.", trash.Name())
